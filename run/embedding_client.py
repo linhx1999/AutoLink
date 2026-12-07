@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from pathlib import Path
+import telemetry
 from urllib.parse import urlparse
 
 
@@ -14,6 +15,7 @@ class EmbeddingConfig:
     model: str
     dimensions: int
     max_tokens: int
+    backend: str = "vllm"
 
     @classmethod
     def from_env(cls):
@@ -22,6 +24,7 @@ class EmbeddingConfig:
             os.environ.get("EMBEDDING_MODEL", "BAAI/bge-large-en-v1.5"),
             int(os.environ.get("EMBEDDING_DIMENSIONS", "0")),
             int(os.environ.get("EMBEDDING_MAX_TOKENS", "512")),
+            os.environ.get("EMBEDDING_BACKEND", "vllm"),
         )
         if config.dimensions < 0 or config.max_tokens <= 0:
             raise ValueError("EMBEDDING_DIMENSIONS must be >= 0 and EMBEDDING_MAX_TOKENS > 0")
@@ -30,7 +33,7 @@ class EmbeddingConfig:
         return config
 
     def signature(self):
-        return {"backend": "vllm", "truncation_side": "right", **asdict(self)}
+        return {"truncation_side": "right", **asdict(self)}
 
 
 class EmbeddingClient:
@@ -61,11 +64,39 @@ class EmbeddingClient:
                 "truncation_side": "right",
             },
         }
-        # Do not send dimensions=0: non-Matryoshka models require this field omitted.
+        # 0 omits dimensions and uses the model's native size (1024 for BGE-M3/BGE-large-en-v1.5).
+        # Non-Matryoshka models require this request field to be omitted.
         if self.config.dimensions:
             request["dimensions"] = self.config.dimensions
-        response = self.client.embeddings.create(**request)
-        vectors = self._validate_response(response, texts)
+        output = telemetry.output_directory()
+        fields = telemetry.call_metadata("embedding")
+        record = telemetry.Record(
+            Path(output) / "embedding_calls", fields.get("stage") or "embedding",
+            **fields, request=telemetry.embedding_request_metadata(request), endpoint=self.config.base_url,
+            ttft_seconds=None, ttft_unavailable_reason="embedding_response_not_streamed",
+        ) if output else None
+        started = time.perf_counter()
+        received = False
+        usage = None
+        api_seconds = None
+        try:
+            response = self.client.embeddings.create(**request)
+            received = True
+            api_seconds = time.perf_counter() - started
+            usage = telemetry.usage_dict(getattr(response, "usage", None))
+            vectors = self._validate_response(response, texts)
+        except BaseException as exc:
+            if record:
+                record.finish(
+                    "returned" if received else "request_failure" if isinstance(exc, Exception) else "interrupted",
+                    outcome="invalid_response" if received else "request_failure",
+                    error_type=type(exc).__name__, error=str(exc), usage=usage,
+                    api_seconds=api_seconds if api_seconds is not None else time.perf_counter() - started,
+                )
+            raise
+        if record:
+            record.finish("returned", outcome="success", usage=usage,
+                          api_seconds=api_seconds, dimensions=len(vectors[0]))
         return vectors
 
     def _validate_response(self, response, texts):
