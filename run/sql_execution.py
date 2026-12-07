@@ -3,8 +3,6 @@ import sqlite3
 import pandas as pd
 from tqdm import tqdm
 import os
-from google.cloud import bigquery
-import snowflake.connector
 import json
 import data_layer
 import re
@@ -69,6 +67,8 @@ def query_database_pandas(db_path, is_save, query, id, candidate_idx, log_path, 
 def snowflake_query_data(sql_query, is_save, id, candidate_idx, log_path, task):
     try:
         snowflake_credential = json.load(open('snowflake_credential.json'))
+        import snowflake.connector
+
         conn = snowflake.connector.connect(
             **snowflake_credential
         )
@@ -89,6 +89,8 @@ def snowflake_query_data(sql_query, is_save, id, candidate_idx, log_path, task):
 
 def bigquery_query_data(sql_query, is_save, id, candidate_idx, log_path, task):
     used_credential = []
+    from google.cloud import bigquery
+
     bigquery_credential_path = get_least_used_credential()
     os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = bigquery_credential_path
     used_credential.append(bigquery_credential_path)

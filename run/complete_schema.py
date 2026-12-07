@@ -4,7 +4,6 @@ import data_layer
 import multiprocessing as mp
 from retrieve_topk_schema import get_next_k_results
 from utils import *
-import transformers
 from tqdm import tqdm
 from config import *
 from openai import OpenAI
@@ -12,8 +11,6 @@ import glob
 import numpy as np
 import threading
 import sqlite3
-from google.cloud import bigquery
-import snowflake.connector
 import pandas as pd
 import shutil
 import argparse
@@ -86,6 +83,8 @@ def sql_execution(instance_id, sql, db_name):
     # if instance_id.startswith("bq") or instance_id.startswith("ga"):
     if data_layer.dialect(instance_id) == "bigquery":
         used_credential = []
+        from google.cloud import bigquery
+
         bigquery_credential_path = get_least_used_credential()
         os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = bigquery_credential_path
         used_credential.append(bigquery_credential_path)
@@ -128,6 +127,8 @@ def sql_execution(instance_id, sql, db_name):
     # elif instance_id.startswith("sf"):
     elif data_layer.dialect(instance_id) == "snowflake":
         snowflake_credential = json.load(open("snowflake_credential/snowflake_credential.json"))
+        import snowflake.connector
+
         conn = snowflake.connector.connect(**snowflake_credential)
         cursor = conn.cursor()
         try:
@@ -305,7 +306,7 @@ def process_instance_batch(batch_instances, log_path):
 
             response = client.chat.completions.create(
                 # model="deepseek-chat",
-                model='deepseek-chat',
+                model=os.environ.get("MODEL_NAME"),
                 messages=messages,
             )
             model_output = response.choices[0].message.content

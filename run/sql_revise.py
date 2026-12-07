@@ -13,8 +13,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
 from func_timeout import func_timeout, FunctionTimedOut
 from openai import OpenAI
-from google.cloud import bigquery
-import snowflake.connector
 
 from config import *
 
@@ -80,6 +78,8 @@ def query_sqlite(db_name, sql):
 
 def query_snowflake(sql):
     cred = json.load(open("snowflake_credential/snowflake_credential.json"))
+    import snowflake.connector
+
     conn = snowflake.connector.connect(**cred)
     cursor = conn.cursor()
     try:
@@ -103,6 +103,8 @@ def query_snowflake(sql):
 
 def query_bigquery(sql, instance_id):
     used_credential = []
+    from google.cloud import bigquery
+
     bigquery_credential_path = get_least_used_credential()
     os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = bigquery_credential_path
     used_credential.append(bigquery_credential_path)
@@ -220,7 +222,7 @@ class SQLReviser:
                 try:
                     response = self.client.chat.completions.create(
                         # model="deepseek-reasoner",
-                        model='deepseek-reasoner',
+                        model=os.environ.get("MODEL_NAME"),
                         messages=messages,
                     )
                     reasoning_content = response.choices[0].message.reasoning_content
