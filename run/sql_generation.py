@@ -126,6 +126,16 @@ def run_task(
     with open(f"{log_path}/sql_gen/{task}_reasoning_{candidate_idx}/{instance_id}.txt", "w", encoding="utf-8") as f:
         f.write(result["think"])
 
+def clean_sql(content):
+    end = content.rfind("```")
+    start = content.rfind("```sql", 0, end)
+    if start != -1 and end != -1 and end > start:
+        sql = content[start + 6:end].strip()
+    else:
+        sql = content.strip()
+    return sql
+
+
 def sql_clean(log_path: str, task: str, candidate_idx: int):
     in_dir = f"{log_path}/sql_gen/{task}_sql_generation_{candidate_idx}"
     out_dir = f"{log_path}/sql_gen/{task}_sql_{candidate_idx}"
@@ -137,12 +147,7 @@ def sql_clean(log_path: str, task: str, candidate_idx: int):
         iid = name[:-4]
         with open(f"{in_dir}/{name}", "r", encoding="utf-8") as f:
             content = f.read()
-        end = content.rfind("```")
-        start = content.rfind("```sql", 0, end)
-        if start != -1 and end != -1 and end > start:
-            sql = content[start + 6:end].strip()
-        else:
-            sql = content.strip()
+        sql = clean_sql(content)
         with open(f"{out_dir}/{iid}.sql", "w", encoding="utf-8") as f:
             f.write(sql)
 

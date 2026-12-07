@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing, nullcontext
 import argparse
 import hashlib
 import fcntl
@@ -22,8 +23,11 @@ from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "run"))
+from compact_results import finalize
 import data_layer as data
 import telemetry
+import progress
+import bird_results
 from model_errors import ExperimentFailure, OutputTokenLimit
 
 LINK_STAGES = [
@@ -78,6 +82,7 @@ def mark_output_limit(
             "stage": stage,
             "unit": key,
             "call_record": error.call_record,
+            "record_id": error.record_id,
         },
     )
     print("Candidate failed:" if candidate else "Question failed:", key, "output_token_limit; continuing", flush=True)
@@ -116,12 +121,11 @@ class ModelClient:
             temperature=self.temperature,
         )
         folder = self.output / "calls"
-        folder.mkdir(exist_ok=True)
         with self._record_lock:
             self.count += 1
             fields = telemetry.call_metadata("llm")
             fields["stage"] = self.stage
-            record = telemetry.Record(folder, self.stage, **fields, request=request,
+            record = telemetry.Record(folder, **fields, request=request,
                                       endpoint=os.environ.get("OPENAI_BASE_URL"),
                                       ttft_seconds=None, ttft_unavailable_reason="non_streaming")
         api_started = time.perf_counter()
@@ -149,7 +153,7 @@ class ModelClient:
         record.finish("returned", request=request, response=payload, usage=payload.get("usage"),
                       finish_reason=finish_reason, outcome=outcome, api_seconds=api_seconds)
         if finish_reason == "length":
-            raise OutputTokenLimit(record.path, request["max_tokens"], payload.get("usage"))
+            raise OutputTokenLimit(record.path, request["max_tokens"], payload.get("usage"), record.id)
         if not msg.content:
             raise ExperimentFailure("No final content; stage remains incomplete")
         return response
@@ -157,7 +161,11 @@ class ModelClient:
 
 def run_unit(output, stage, key, operation, required, outcomes=None):
     with telemetry.unit_scope(output, stage, key) as attempt:
-        outcome = _run_unit(output, stage, key, operation, required, outcomes)
+        workspace = nullcontext()
+        if stage in ("generate", "execute", "revise", "select") and (output / "progress.sqlite").exists():
+            workspace = progress.candidate_files(output, stage, key, required + (outcomes or []))
+        with workspace:
+            outcome = _run_unit(output, stage, key, operation, required, outcomes)
         attempt.data["outcome"] = outcome
         return outcome
 
@@ -183,8 +191,16 @@ def _run_unit(
         / stage
         / (hashlib.sha256(key.encode()).hexdigest() + ".json")
     )
-    if checkpoint.exists():
+    stored = (output / "progress.sqlite").exists()
+    record = None
+    if stored:
+        with closing(progress.connect(output)) as db:
+            row = db.execute("SELECT artifacts FROM checkpoints WHERE stage=? AND unit=?", (stage, key)).fetchone()
+        if row:
+            record = {"status": "complete", "artifacts": json.loads(row[0])}
+    elif checkpoint.exists():
         record = data.read_json(checkpoint)
+    if record:
         hashes = record.get("artifacts", {})
         if (
             record.get("status") == "complete"
@@ -212,14 +228,12 @@ def _run_unit(
             "Expected exactly one execution outcome: " + stage + "/" + key
         )
     paths = required + completed_outcomes
-    data.write_json(
-        checkpoint,
-        {
-            "status": "complete",
-            "key": key,
-            "artifacts": {str(path.resolve()): data.file_hash(path) for path in paths},
-        },
-    )
+    hashes = {str(path.resolve()): data.file_hash(path) for path in paths}
+    if stored:
+        with closing(progress.connect(output)) as db, db:
+            db.execute("INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?)", (stage, key, json.dumps(hashes)))
+    else:
+        data.write_json(checkpoint, {"status": "complete", "key": key, "artifacts": hashes})
     return "complete"
 
 
@@ -391,30 +405,17 @@ def run_stage(stage: str, output: Path) -> None:
         generator = module.SQLGenerator()
         def generate_one(item):
             cid, iid = item
-            return run_unit(
-                output,
-                stage,
-                f"{iid}/{cid}",
-                lambda: module.run_task(
-                    generator,
-                    questions,
-                    f"{log}/final_schema_prompts",
-                    log,
-                    task,
-                    iid,
-                    cid,
-                ),
-                [
-                    Path(log, "sql_gen", f"{task}_{kind}_{cid}", iid + ".txt")
-                    for kind in ("sql_generation", "reasoning")
-                ],
-            )
+            raw = Path(log, "sql_gen", f"{task}_sql_generation_{cid}", iid + ".txt")
+            sql = Path(log, "sql_gen", f"{task}_sql_{cid}", iid + ".sql")
+            def generate():
+                module.run_task(generator, questions, f"{log}/final_schema_prompts", log, task, iid, cid)
+                sql.parent.mkdir(parents=True, exist_ok=True)
+                sql.write_text(module.clean_sql(raw.read_text()), encoding="utf-8")
+            return run_unit(output, stage, f"{iid}/{cid}", generate,
+                            [raw, Path(log, "sql_gen", f"{task}_reasoning_{cid}", iid + ".txt"), sql])
 
         tasks = list(product(range(count), questions))
         run_parallel(tasks, generate_one, workers, stage, "候选")
-        for cid in range(count):
-            if Path(log, "sql_gen", f"{task}_sql_generation_{cid}").is_dir():
-                module.sql_clean(log, task, cid)
     elif stage == "execute":
         import sql_execution as module
 
@@ -483,10 +484,11 @@ def run_stage(stage: str, output: Path) -> None:
                 ],
             )
 
-        tasks = [
-            (cid, iid) for cid, iid in product(range(count), questions)
-            if Path(log, "sql_gen", f"{task}_execution_error_{cid}", iid + ".txt").is_file()
-        ]
+        if (output / "progress.sqlite").exists():
+            tasks = sorted(progress.failed_candidates(output))
+        else:
+            tasks = [(cid, iid) for cid, iid in product(range(count), questions)
+                     if Path(log, "sql_gen", f"{task}_execution_error_{cid}", iid + ".txt").is_file()]
         run_parallel(tasks, revise_one, workers, stage, "候选")
     elif stage == "select":
         import sql_selection as module
@@ -533,7 +535,9 @@ def run_stage(stage: str, output: Path) -> None:
                 log, "sql_selection/final", identity["instance_id"], "selected.sql"
             )
             failure = question_error(output, identity["instance_id"])
-            sql = "" if failure else p.read_text().strip()
+            sql = ""
+            if not failure:
+                sql = progress.selected_sql(output, identity["instance_id"]) if (output / "progress.sqlite").exists() else p.read_text().strip()
             if not failure and not sql:
                 raise ExperimentFailure(
                     "Missing prediction: " + identity["instance_id"]
@@ -644,8 +648,9 @@ def main() -> None:
         parser.error("--output_dir is required beyond validation")
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    with (output / "experiment.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lock_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         settings = {}
         for key, default in ENV_DEFAULTS.items():
             if key.endswith("_TEMPERATURE"):
@@ -670,16 +675,32 @@ def main() -> None:
             },
             "packages": package_versions(),
         }
+        bird = layout.dataset == "bird"
+        if bird and (output / "summary.json").exists():
+            if manifest != data.read_json(output / "run_config.json"):
+                raise ValueError("Configuration changed: use a new output directory")
+            bird_results.finish_cleanup(output)
+            print("Completed experiment:", output)
+            return
         old = output / "manifest.json"
         if old.exists() and data.read_json(old) != manifest:
             raise ValueError("Configuration changed: use a new output directory")
+        if (output / "analysis_ready.json").exists():
+            finalize(output)
+            print("Completed experiment:", output)
+            return
         data.write_json(old, manifest)
+        if bird:
+            progress.initialize(output)
+            progress.unpack(output, progress.IDLE_GROUPS)
+        exported = False
         try:
             with telemetry.span(output, "sessions", started=invocation_started,
                                 requested_stage=args.stage, workers=args.workers, run_id=manifest["run_id"]) as session:
                 with telemetry.scope(session_id=session.id, run_id=manifest["run_id"], output_dir=str(output)):
                     with telemetry.span(output, "stages", stage="prepare"):
-                        runtime_path = layout.prepare(output, questions)
+                        with progress.working_files(output, "prepare", bird):
+                            runtime_path = layout.prepare(output, questions)
                     env = os.environ.copy()
                     env["AUTOLINK_SESSION_ID"] = session.id
                     env["AUTOLINK_RUN_ID"] = manifest["run_id"]
@@ -729,9 +750,11 @@ def main() -> None:
                                 continue
                             env["AUTOLINK_STAGE"] = stage
                             env["AUTOLINK_STAGE_ATTEMPT_ID"] = stage_record.id
-                            with (output / (stage + ".log")).open("a") as log, os.fdopen(os.dup(sys.stderr.fileno()), "w") as console:
+                            log_path = output / ("run.log" if bird else stage + ".log")
+                            with progress.working_files(output, stage, bird), log_path.open("a") as log, os.fdopen(os.dup(sys.stderr.fileno()), "w") as console:
                                 env["AUTOLINK_PROGRESS_FD"] = str(console.fileno())
-                                subprocess.run(
+                                print(f"[{telemetry.utc(time.time())}] Starting {stage}", file=log, flush=True)
+                                result = subprocess.run(
                                     [
                                         sys.executable,
                                         str(ROOT / "run_experiment.py"),
@@ -743,15 +766,32 @@ def main() -> None:
                                     pass_fds=(console.fileno(),),
                                     stdout=log,
                                     stderr=subprocess.STDOUT,
-                                    check=True,
                                 )
+                                if result.returncode:
+                                    with log_path.open("rb") as stream:
+                                        stream.seek(max(0, log_path.stat().st_size - 4096))
+                                        tail = stream.read().decode(errors="replace")
+                                    raise RuntimeError(f"{stage} failed (exit {result.returncode})\n{tail}")
+                                print(f"[{telemetry.utc(time.time())}] Completed {stage}", file=log, flush=True)
                             data.write_json(marker, {"status": "complete"})
                             print("Completed stage:", stage, flush=True)
                         telemetry.summarize(output)
                     print("Output:", output)
 
+            exported = args.stage in ("sql", "all")
         finally:
             telemetry.summarize(output)
+            if bird and not exported:
+                progress.pack(output, progress.IDLE_GROUPS)
+        if exported:
+            if bird:
+                names = ("data/resources", "retrieved", "logs/error", "logs/sql_selection")
+                progress.unpack(output, names)
+                bird_results.publish(output)
+            else:
+                finalize(output)
+    finally:
+        os.close(lock_fd)
 
 
 if __name__ == "__main__":

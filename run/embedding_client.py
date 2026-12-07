@@ -71,7 +71,7 @@ class EmbeddingClient:
         output = telemetry.output_directory()
         fields = telemetry.call_metadata("embedding")
         record = telemetry.Record(
-            Path(output) / "embedding_calls", fields.get("stage") or "embedding",
+            Path(output) / "embedding_calls",
             **fields, request=telemetry.embedding_request_metadata(request), endpoint=self.config.base_url,
             ttft_seconds=None, ttft_unavailable_reason="embedding_response_not_streamed",
         ) if output else None

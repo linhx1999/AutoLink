@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 import csv
+import fcntl
 import hashlib
 import json
 import math
@@ -32,6 +33,29 @@ def write_json(path, value):
     temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     temporary.replace(path)
+
+
+def append_event(path, event):
+    payload = (json.dumps(event, ensure_ascii=False, default=str) + "\n").encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        end = stream.seek(0, os.SEEK_END)
+        if end:
+            stream.seek(end - 1)
+            if stream.read(1) != b"\n":
+                # A killed writer may have left an incomplete last event.
+                while end:
+                    start = max(0, end - 65536)
+                    stream.seek(start)
+                    newline = stream.read(end - start).rfind(b"\n")
+                    if newline >= 0:
+                        end = start + newline + 1
+                        break
+                    end = start
+                stream.truncate(end)
+        stream.write(payload)
+        stream.flush()
 
 
 @contextmanager
@@ -86,9 +110,9 @@ def identity(output, instance_id):
 
 
 class Record:
-    def __init__(self, folder, prefix, *, started=None, **fields):
+    def __init__(self, folder, *, started=None, **fields):
         self.id = uuid.uuid4().hex
-        self.path = Path(folder) / f"{prefix}-{self.id}.json"
+        self.path = Path(folder).with_suffix(".jsonl")
         self.perf, timestamp = started or now()
         self.data = {
             "schema_version": 1, "record_id": self.id, **metadata(), **fields,
@@ -102,13 +126,24 @@ class Record:
         self._persist()
 
     def _persist(self):
-        write_json(self.path, self.data)
         if self.data.get("backend") in ("llm", "embedding"):
             compact = {k: v for k, v in self.data.items() if k not in ("request", "response")}
             compact["request"] = {k: v for k, v in self.data.get("request", {}).items()
                                   if k not in ("messages", "input")}
             compact["usage"] = self.data.get("usage") or (self.data.get("response") or {}).get("usage")
-            write_json(self.path.parent.parent / "telemetry/calls" / self.path.name, compact)
+            if self.data.get("backend") == "llm":
+                trace = {k: self.data.get(k) for k in (
+                    "record_id", "instance_id", "stage", "candidate_index", "status"
+                )}
+                if self.data["status"] == "started":
+                    trace["request"] = self.data["request"]
+                else:
+                    trace["response"] = self.data.get("response")
+                    trace["error"] = self.data.get("error")
+                append_event(self.path, trace)
+            append_event(self.path.parent / "telemetry" / self.path.name, compact)
+        else:
+            append_event(self.path, self.data)
 
     def finish(self, status, **fields):
         ended = time.time()
@@ -119,7 +154,7 @@ class Record:
 
 @contextmanager
 def span(output, kind, *, started=None, **fields):
-    record = Record(Path(output) / "telemetry" / kind, kind, started=started, kind=kind, **fields)
+    record = Record(Path(output) / "telemetry" / kind, started=started, kind=kind, **fields)
     try:
         yield record
     except BaseException as exc:
@@ -238,6 +273,8 @@ def _csv(path, rows, fields=None):
 
 def summarize(output):
     output = Path(output).resolve()
+    if (output / "summary.json").exists():
+        return json.loads((output / "summary.json").read_text())
     warnings = []
 
     def read(path, default):
@@ -260,6 +297,20 @@ def summarize(output):
             record = read(source, {})
             if record:
                 result.append((path, record))
+        journal = (output / folder).with_suffix(".jsonl")
+        source = output / "telemetry" / journal.name if folder in ("calls", "embedding_calls") else journal
+        if source.exists():
+            latest = {}
+            with source.open("rb") as stream:
+                fcntl.flock(stream, fcntl.LOCK_SH)
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        warnings.append(f"Incomplete trailing event in {source}")
+                        break
+                    event = json.loads(line)
+                    latest[event["record_id"]] = event
+            trace = journal if folder == "calls" else source
+            result.extend((trace, event) for event in latest.values())
         return result
 
     calls = [_call_row(p, r, backend) for folder, backend in (("calls", "llm"), ("embedding_calls", "embedding"))
@@ -296,7 +347,7 @@ def summarize(output):
                  for group in by_session.values()]
         error = read(output / "errors" / (iid + ".json"), {})
         row = {**item, "status": predictions.get(iid, {}).get("status", "error" if error else "pending"),
-               "error_type": error.get("error_type"), "unit_attempts": len(active),
+               "error_type": error.get("error_type") or predictions.get(iid, {}).get("error_type"), "unit_attempts": len(active),
                "skipped_units": len(related) - len(active),
                "unfinished_units": sum(r["status"] == "started" for r in active),
                "active_seconds_sum": _sum_known(r.get("seconds") for r in active),

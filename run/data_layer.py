@@ -568,8 +568,13 @@ def export_predictions(
 def verify_export(output: Path, dataset: str) -> dict:
     """Check export coverage and hashes before invoking an official evaluator."""
     output = output.resolve()
-    manifest = read_json(output / "export_manifest.json")
-    identities = read_json(output / "identity.json")
+    if (output / "summary.json").exists():
+        manifest = read_json(output / "summary.json")["export"]
+        with (output / "output.jsonl").open() as stream:
+            identities = [dict(instance_id=json.loads(line)["instance_id"]) for line in stream]
+    else:
+        manifest = read_json(output / "export_manifest.json")
+        identities = read_json(output / "identity.json")
     if (
         manifest["dataset"] != dataset
         or manifest["instance_ids"] != [r["instance_id"] for r in identities]
