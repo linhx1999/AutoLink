@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-SUPPORTED_DATASETS = ("bird", "bird_minidev", "bird_dev", "spider2_lite_sqlite")
+SUPPORTED_DATASETS = ("bird", "bird_minidev", "bird_dev", "spider2-lite-sqlite")
 BIRD_DATASETS = ("bird_minidev", "bird_dev")
 
 
@@ -130,7 +130,7 @@ class DatasetLayout:
             path = inside(
                 self.database_root, f"{question.db_id}/{question.db_id}.sqlite"
             )
-        else:
+        elif (self.database_root / "local-map.jsonl").is_file():
             mapping = read_json(self.database_root / "local-map.jsonl")
             if question.instance_id not in mapping:
                 raise ValueError("Missing SQLite mapping: " + question.instance_id)
@@ -139,6 +139,8 @@ class DatasetLayout:
                 self.database_root,
                 stem if stem.endswith(".sqlite") else stem + ".sqlite",
             )
+        else:
+            path = inside(self.database_root, f"{question.db_id}.sqlite")
         if not path.is_file():
             raise FileNotFoundError(path)
         return path
@@ -163,7 +165,7 @@ class DatasetLayout:
         db = self.database_path(question)
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
-            if self.dataset == "spider2_lite_sqlite":
+            if self.dataset == "spider2-lite-sqlite":
                 tables = []
                 for path in sorted(
                     self.metadata_directory(question.db_id).glob("*.json")
@@ -268,8 +270,10 @@ class DatasetLayout:
 
     def source_hashes(self, questions: list[Question]) -> dict[str, str]:
         paths = {self.input_file}
-        if self.dataset == "spider2_lite_sqlite":
-            paths.add(self.database_root / "local-map.jsonl")
+        if self.dataset == "spider2-lite-sqlite":
+            mapping = self.database_root / "local-map.jsonl"
+            if mapping.is_file():
+                paths.add(mapping)
             rows = [
                 json.loads(l)
                 for l in self.input_file.read_text().splitlines()
@@ -288,12 +292,12 @@ class DatasetLayout:
             paths.add(self.database_path(q))
             directory = (
                 self.metadata_directory(q.db_id)
-                if self.dataset == "spider2_lite_sqlite"
+                if self.dataset == "spider2-lite-sqlite"
                 else self.database_root / q.db_id / "database_description"
             )
             paths.update(
                 directory.glob(
-                    "*.json" if self.dataset == "spider2_lite_sqlite" else "*.csv"
+                    "*.json" if self.dataset == "spider2-lite-sqlite" else "*.csv"
                 )
             )
         return {str(p): file_hash(p) for p in sorted(paths)}
@@ -585,7 +589,7 @@ def verify_export(output: Path, dataset: str) -> dict:
         path = inside(output, relative)
         if not path.is_file() or file_hash(path) != expected_hash:
             raise ValueError("Export missing or changed: " + relative)
-    if dataset == "spider2_lite_sqlite":
+    if dataset == "spider2-lite-sqlite":
         found = {p.stem for p in (output / "submission_sql").glob("*.sql")}
         if found != set(manifest["instance_ids"]):
             raise ValueError("Unexpected or missing submission IDs")

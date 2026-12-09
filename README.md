@@ -125,27 +125,27 @@ CUDA_VISIBLE_DEVICES=1 HOST=0.0.0.0 PORT=8000 bash scripts/start_models/Qwen3-8B
 | `--dataset` | `--data_root` | `--database_root` |
 | --- | --- | --- |
 | `bird_minidev` | 相邻 `datasets/bird/MINIDEV` | 可省略，默认 `data_root/dev_databases` |
-| `spider2_lite_sqlite` | 相邻 `Spider2/spider2-lite` | 相邻 `datasets/spider2/lite/local_sqlite` |
+| `spider2-lite-sqlite` | 相邻 `Spider2/spider2-lite` | `$DATA_ROOT/resource/databases/spider2-localdb` |
 
-Spider2 使用官方问题文件、SQLite元数据和题目引用的文档；实际数据库按 `local-map.jsonl` 解析，并处理 `DB_IMDB/Db-IMDB`、`SQLITE_SAKILA/sqlite-sakila` 元数据目录别名。Mini-Dev 使用问题、evidence、CSV字段说明和每表前三行样例。在线对象不包含 gold SQL 或 difficulty；评估答案不由在线数据层加载。
+Spider2 使用官方问题文件、SQLite元数据和题目引用的文档；实际数据库按题目中的 `db` 字段定位到同名 SQLite 文件，旧目录若含 `local-map.jsonl` 则优先使用映射，并处理 `DB_IMDB/Db-IMDB`、`SQLITE_SAKILA/sqlite-sakila` 元数据目录别名。Mini-Dev 使用问题、evidence、CSV字段说明和每表前三行样例。在线对象不包含 gold SQL 或 difficulty；评估答案不由在线数据层加载。
 
 ```bash
 # 使用已激活的 AutoLink 环境；只做全量只读校验
 python run_experiment.py --dataset bird_minidev \
   --data_root ../datasets/bird/MINIDEV --stage validate
-python run_experiment.py --dataset spider2_lite_sqlite \
+python run_experiment.py --dataset spider2-lite-sqlite \
   --data_root ../Spider2/spider2-lite \
-  --database_root ../datasets/spider2/lite/local_sqlite --stage validate
+  --database_root ../Spider2/spider2-lite/resource/databases/spider2-localdb --stage validate
 
 # 独立实验脚本集中设置模型、端点、预算、输出目录
 bash exp_bird.sh --check
-bash run_spider2_lite_sqlite_qwen3_8b.sh --check
+bash exp_spider2_lite_sqlite.sh --check
 
 # 无模型的数据与字段文档准备
-OUTPUT_DIR=outputs/spider2_smoke bash run_spider2_lite_sqlite_qwen3_8b.sh --limit 2 --stage prepare
+OUTPUT_DIR=outputs/spider2_smoke bash exp_spider2_lite_sqlite.sh --limit 2 --stage prepare
 
 # 以下显式执行才会请求嵌入服务/LLM
-OUTPUT_DIR=outputs/spider2_smoke bash run_spider2_lite_sqlite_qwen3_8b.sh --limit 2 --stage all
+OUTPUT_DIR=outputs/spider2_smoke bash exp_spider2_lite_sqlite.sh --limit 2 --stage all
 ```
 
 默认执行 `--stage all`（完整实验及自动续跑）；`validate` 仅检查数据；`prepare` 生成在线数据、元数据和字段文档，不下载模型、不建向量索引；`link` 继续构建索引并完成Schema探索；`sql` 要求同输出目录已有完整link阶段，再执行候选生成、执行、修订与投票；`all` 执行完整流程。`--check`、`--prepare-only` 分别等价于 validate、prepare；不再提供 `--run` 开关。默认 `limit=0`，即读取当前数据集全量样本，脚本不固定135或500。需要小样本时显式传 `--limit 2`（也兼容环境变量 `LIMIT`），并指定独立 `OUTPUT_DIR`；不能把子集结果视为全量。
@@ -268,7 +268,7 @@ BIRD 实验成功后，可直接查看运行目录中的 `summary.json`。
 
 ```bash
 python -m compileall -q run run_experiment.py
-bash -n exp_bird.sh run_spider2_lite_sqlite_qwen3_8b.sh
+bash -n exp_bird.sh exp_spider2_lite_sqlite.sh
 git diff --check
 ```
 
@@ -279,12 +279,12 @@ API请求超时使用OpenAI SDK默认值，通过SDK的 `DefaultHttpxClient` 保
 
 阶段不设置 API 调用总次数上限，旧环境变量 `MAX_API_CALLS_PER_STAGE` 不再生效；调用日志及统计继续保留。其他独立约束仍有效：LLM 输出 token 上限、嵌入输入截断长度、服务模型预检的10秒超时，以及 API 请求失败时中止运行的处理。LLM 和嵌入客户端均设置 `max_retries=0`。这些新增运行设置不等同于原方法已有的探索10轮、修订5轮和SQL执行600秒时限。
 
-默认输出目录不含固定题数：`outputs/autolink_bird_minidev_Qwen3-8B/` 与 `outputs/autolink_spider2_lite_sqlite_Qwen3-8B/`。保持配置不变，重新执行相同命令即可自动续跑，无需额外恢复开关：
+默认输出目录不含固定题数：`outputs/autolink_bird_minidev_Qwen3-8B/` 与 `outputs/autolink_spider2-lite-sqlite_Qwen3-8B_main_temp0.6_run01/`。保持配置不变，重新执行相同命令即可自动续跑，无需额外恢复开关：
 
 ```bash
-bash run_spider2_lite_sqlite_qwen3_8b.sh
+bash exp_spider2_lite_sqlite.sh
 # 中断后，再次执行同一条命令
-bash run_spider2_lite_sqlite_qwen3_8b.sh
+bash exp_spider2_lite_sqlite.sh
 ```
 
 Spider2 的完整阶段通过 `stages/` 跳过；初始检索、Schema探索、候选生成、执行、修订和最终选择通过 `checkpoints/<stage>/` 逐题/逐候选记录完成状态，并检查产物SHA-256。仅有SQL或原始响应文件存在不视为完整单元；半写、缺失、被修改的单元会重新执行。中断的当前单元从该单元起点重跑，未声称恢复LLM内部推理状态或探索的某一轮；此前物理调用日志仍保留并计入调用上限。嵌入等未完成预处理阶段可重新执行。模型、参数、题目、输入文件、代码或依赖变化时拒绝混用原目录，需新 `OUTPUT_DIR`。旧版本结果不会绕过配置检查强行迁移。
@@ -304,12 +304,12 @@ BIRD 的逐题预测保存在 `output.jsonl`，Spider2 保留 `predictions.json`
 # 从工作区根目录进入官方评估目录
 cd Spider2/spider2-lite/evaluation_suite
 python evaluate.py --mode sql \
-  --result_dir /root/autodl-tmp/workspace/kouan/AutoLink/outputs/autolink_spider2_lite_sqlite_Qwen3-8B/submission_sql
+  --result_dir /root/autodl-tmp/workspace/kouan/AutoLink/outputs/autolink_spider2-lite-sqlite_Qwen3-8B_main_temp0.6_run01/submission_sql
 ```
 
 BIRD预测已由实验末尾导出为官方格式 `predict_dev.json`，直接使用相邻 `mini_dev` 的评估脚本。可参考 `mini_dev/run_evaluation_direct_bird_dev_Qwen2.5-Coder-7B-Instruct.sh`，将预测、数据库、gold SQL、难度文件与日志路径改为本次 Mini-Dev 实验路径；该参考脚本原本指向完整 BIRD Dev，不能原样用于 Mini-Dev。子集必须自行准备同题目、同顺序的离线gold和难度文件。AutoLink不再提供BIRD评估包装脚本，也不自动准备这些离线评估文件；Gold不进入在线状态。
 
-Spider2直接使用官方 `evaluate.py --mode sql`，不再提供额外评估包装脚本。运行前需按照官方README，将SQLite数据库放入或链接至 `Spider2/spider2-lite/resource/databases/spider2-localdb/`；当前数据库实际存放于 `datasets/spider2/lite/local_sqlite/`，官方评估器不会自动读取AutoLink的数据层配置。需保留官方问题清单对应的数据库文件名，并在官方 `evaluation_suite/` 目录执行，以满足其相对路径要求。
+Spider2直接使用官方 `evaluate.py --mode sql`，不再提供额外评估包装脚本。运行前需按照官方README，将SQLite数据库放入 `Spider2/spider2-lite/resource/databases/spider2-localdb/`。需保留官方问题清单对应的数据库文件名，并在官方 `evaluation_suite/` 目录执行，以满足其相对路径要求。
 
 对SQLite子集采用官方输出的 `Final score`；其另一个 `Real score` 固定除以547，不是135题子集指标。按题数明确标注子集，不能据此报告完整Lite成绩。评估需使用具备官方评估依赖的Python环境；本次仅清理包装脚本，未建立数据库链接或运行评估。
 
