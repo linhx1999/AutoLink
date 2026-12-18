@@ -8,9 +8,9 @@ export MODEL_NAME="${MODEL_NAME:-Qwen3-8B}"
 MODEL_TAG="${MODEL_NAME//\//_}"
 
 # OpenAI客户端请求参数；max_tokens包含思考与最终输出。
-# 分阶段温度；可通过环境变量单独覆盖。
+# SQL 生成默认 1.0，其他阶段默认 0.6。分阶段环境变量优先于全局 TEMPERATURE。
 export EXPLORE_TEMPERATURE="${EXPLORE_TEMPERATURE:-${TEMPERATURE:-0.6}}"
-export GENERATE_TEMPERATURE="${GENERATE_TEMPERATURE:-${TEMPERATURE:-0.6}}"
+export GENERATE_TEMPERATURE="${GENERATE_TEMPERATURE:-${TEMPERATURE:-1.0}}"
 export REVISE_TEMPERATURE="${REVISE_TEMPERATURE:-${TEMPERATURE:-0.6}}"
 export SELECT_TEMPERATURE="${SELECT_TEMPERATURE:-${TEMPERATURE:-0.6}}"
 TEMP_TAG="temp${EXPLORE_TEMPERATURE}"
@@ -56,7 +56,7 @@ export EMBEDDING_MAX_TOKENS="${EMBEDDING_MAX_TOKENS:-8192}"
 
 export DATA_ROOT="${DATA_ROOT:-../datasets/bird}"
 # 同一阶段并发处理的题目数；设为1恢复串行。
-WORKERS="${WORKERS:-16}"
+WORKERS="${WORKERS:-8}"
 
 echo "$RUN_ID -> $OUTPUT_DIR" >&2
 exec python "$REPO_DIR/run_experiment.py" \

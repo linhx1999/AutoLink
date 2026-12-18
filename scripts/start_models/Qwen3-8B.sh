@@ -7,9 +7,9 @@ SERVED_MODEL_NAME="$(basename "${MODEL%/}")"
 HOST="${HOST:-127.0.0.1}"
 
 PORT="${PORT:-8000}"
-MAX_NUM_SEQS="64"
-GPU_MEMORY_UTILIZATION="0.95"
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+MAX_NUM_SEQS="8"
+GPU_MEMORY_UTILIZATION="0.85"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1}"
 
 # PORT="${PORT:-8001}"
 # MAX_NUM_SEQS="32"
@@ -17,7 +17,7 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 # export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
 
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-40960}"
-TENSOR_PARALLEL_SIZE="1"
+TENSOR_PARALLEL_SIZE="2"
 DTYPE="bfloat16"
 REASONING_PARSER="qwen3"
 
@@ -56,10 +56,7 @@ setsid python3 -m vllm.entrypoints.openai.api_server \
     --max-num-seqs "$MAX_NUM_SEQS" \
     --dtype "$DTYPE" \
     --reasoning-parser "$REASONING_PARSER" \
-    --enable-auto-tool-choice \
-    --tool-call-parser qwen3_coder \
-    --language-model-only \
-    &
+    --language-model-only &
 VLLM_PGID=$!
 
 trap 'cleanup; exit 0' INT TERM
