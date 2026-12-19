@@ -37,7 +37,7 @@ while (($#)); do
         *) USER_ARGS+=("$1"); shift ;;
     esac
 done
-export OUTPUT_DIR="${OUTPUT_DIR:-$REPO_DIR/outputs/autolink_${DATASET}_${SPLIT}_${MODEL_TAG}_${RUN_TAG}}"
+export OUTPUT_DIR="${OUTPUT_DIR:-$REPO_DIR/outputs/autolink_${DATASET}-${SPLIT}_${MODEL_TAG}_${RUN_TAG}}"
 
 export OPENAI_BASE_URL="${OPENAI_BASE_URL:-http://127.0.0.1:8000/v1}"
 export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
