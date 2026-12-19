@@ -21,9 +21,11 @@ fi
 export DATASET="bird"
 # export SPLIT="${SPLIT:-dev}"
 export SPLIT="${SPLIT:-minidev}"
+# 按 AutoLink 论文附录 C 的 BIRD 设置，初始检索默认召回 30 列。
+export TOP_N="${TOP_N:-30}"
 RUN_ID="${RUN_ID:-run01}"
 export AUTOLINK_RUN_ID="$RUN_ID"
-export RUN_TAG="${RUN_TAG:-main_${TEMP_TAG}_${RUN_ID}}"
+export RUN_TAG="${RUN_TAG:-main_${TEMP_TAG}_top${TOP_N}_${RUN_ID}}"
 
 USER_ARGS=()
 while (($#)); do
