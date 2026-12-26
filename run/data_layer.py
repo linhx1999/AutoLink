@@ -7,8 +7,10 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -16,6 +18,33 @@ from typing import Any
 
 SUPPORTED_DATASETS = ("bird", "bird_minidev", "bird_dev", "spider2-lite-sqlite")
 BIRD_DATASETS = ("bird_minidev", "bird_dev")
+DEFAULT_SQL_READERS = 4
+_sql_readers = threading.BoundedSemaphore(DEFAULT_SQL_READERS)
+
+
+def configure_sql_readers(count: int) -> None:
+    """Set the process-wide pool once, before the stage starts its workers."""
+    global _sql_readers
+    if count < 1:
+        raise ValueError("SQL_READERS must be positive")
+    _sql_readers = threading.BoundedSemaphore(count)
+
+
+@contextmanager
+def sqlite_read(sql: str, *, limited: bool = True):
+    """Acquire before starting any SQL timeout and time the call in the owning worker."""
+    import telemetry
+
+    queued = time.perf_counter()
+    with _sql_readers if limited else nullcontext():
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            telemetry.record_sql_read(
+                sql, queue_seconds=started - queued if limited else 0.0,
+                elapsed_seconds=time.perf_counter() - started,
+            )
 
 
 def read_json(path: Path) -> Any:
@@ -390,12 +419,20 @@ def resolve_dataset(
 
 
 @lru_cache(maxsize=8)
-def _runtime(path: str) -> dict:
-    return read_json(Path(path)) if path else {}
+def _metadata(path: Path, inode: int, modified_ns: int, size: int) -> dict:
+    return read_json(path)
+
+
+def read_metadata(path: str | Path) -> dict:
+    """Shared, read-only inputs for this stage. Never cache SQL results or checkpoints."""
+    source = Path(path).absolute()
+    info = source.stat()
+    return _metadata(source, info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 def runtime() -> dict:
-    return _runtime(os.environ.get("AUTOLINK_DATASET_CONFIG", ""))
+    path = os.environ.get("AUTOLINK_DATASET_CONFIG")
+    return read_metadata(path) if path else {}
 
 
 def question_file() -> str:
@@ -403,12 +440,13 @@ def question_file() -> str:
 
 
 def load_questions() -> dict:
-    return read_json(Path(question_file()))
+    return deepcopy(read_metadata(question_file()))
 
 
 def dialect(instance_id: str) -> str:
-    if runtime():
-        return load_questions()[instance_id]["dialect"]
+    config = runtime()
+    if config:
+        return read_metadata(config.get("questions", "spider2_data.json"))[instance_id]["dialect"]
     if instance_id.startswith(("bq", "ga")):
         return "bigquery"
     if instance_id.startswith("sf"):
@@ -434,8 +472,9 @@ def embedding_path(instance_id: str) -> str:
 
 
 def sqlite_path(db_name: str) -> str:
-    if runtime():
-        return runtime()["databases"][db_name]
+    config = runtime()
+    if config:
+        return config["databases"][db_name]
     return str(Path("resource/databases/spider2-localdb") / (db_name + ".sqlite"))
 
 
@@ -443,7 +482,8 @@ def connect_sqlite(
     database: str | Path, timeout: float | None = None, *, enforce_timeout: bool = True
 ) -> sqlite3.Connection:
     path = Path(database).resolve()
-    if runtime() and str(path) not in runtime()["databases"].values():
+    config = runtime()
+    if config and str(path) not in config["databases"].values():
         raise ValueError("Database outside registered dataset")
     conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     conn.execute("PRAGMA query_only=ON")

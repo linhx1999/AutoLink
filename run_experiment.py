@@ -600,6 +600,10 @@ def main() -> None:
         "--dataset", choices=data.SUPPORTED_DATASETS, default=os.environ.get("DATASET")
     )
     parser.add_argument("--workers", type=int, default=int(os.environ.get("WORKERS", "1")))
+    parser.add_argument(
+        "--sql-readers", type=int, default=os.environ.get("SQL_READERS", data.DEFAULT_SQL_READERS),
+        help="Concurrent SQLite reads in exploration and revision (default: 4)",
+    )
     parser.add_argument("--split", choices=("MINIDEV", "minidev", "dev"), default=os.environ.get("SPLIT"))
     parser.add_argument("--data_root", type=Path, default=os.environ.get("DATA_ROOT"))
     parser.add_argument(
@@ -619,7 +623,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
+    if args.sql_readers < 1:
+        parser.error("--sql-readers must be positive")
     if args.internal_stage:
+        data.configure_sql_readers(args.sql_readers)
         with telemetry.scope(stage=args.internal_stage, output_dir=os.environ["AUTOLINK_OUTPUT_DIR"]):
             run_stage(args.internal_stage, Path(os.environ["AUTOLINK_OUTPUT_DIR"]))
         return
@@ -654,6 +661,7 @@ def main() -> None:
                 default = os.environ.get("TEMPERATURE", default)
             settings[key] = os.environ.get(key, default)
         settings["WORKERS"] = str(args.workers)
+        settings["SQL_READERS"] = str(args.sql_readers)
         settings.update(
             EMBEDDING_MODEL=embedding.model,
             EMBEDDING_BASE_URL=embedding.base_url,

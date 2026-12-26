@@ -190,7 +190,27 @@ DATA_ROOT=/home/linhx/workspace/kouan/SAGE-SQL/datasets/bird \
     RUN_ID=run1 bash exp_bird.sh --split dev
 ```
 
-BIRD 脚本的并发度由 `WORKERS` 控制，可用 `WORKERS=4 bash exp_bird.sh` 或 `bash exp_bird.sh --workers 4` 调整，`--workers 1` 恢复串行；直接调用 Python 入口默认仍为1。并发作用于探索、SQL生成、执行、修订和选择阶段的不同题目；阶段依次执行。生成与执行阶段将全部（题目、候选编号）放入同一队列，修订队列仅包含执行报错的候选。控制台进度条显示已处理数、总数、耗时、预计剩余时间及完成、超限、跳过计数；探索和选择按题计数，生成、执行、修订按候选计数。文档构建、嵌入、初始检索和合并/导出仍顺序执行，原探索/修订中的SQLite锁保留。请求预算预留与共享选择日志受锁保护；基础设施错误停止提交新任务，等待已开始任务结束后向外传播，完成单元仍可续跑。`WORKERS` 记录在实验清单中，改变并发数时需使用新的运行ID或输出目录。
+### BIRD 并发与 SQLite 读取
+
+各阶段依次执行。BIRD 启动脚本默认使用 `WORKERS=8` 和 `SQL_READERS=4`。直接调用 Python 入口时，`WORKERS` 默认是 1。两个参数都必须是正整数，命令行的 `--workers` 和 `--sql-readers` 优先于环境变量。
+
+| 阶段 | 并发控制 |
+| --- | --- |
+| Schema 探索、SQL 修订 | 最多 `WORKERS` 个任务，每个阶段最多同时执行 `min(WORKERS, SQL_READERS)` 条 SQLite 查询。同库和跨库共用名额，每条查询使用独立只读连接。 |
+| 候选生成、批量执行 | 每个阶段分别把所有题目与候选编号放入一个队列，由 `WORKERS` 控制并发。批量执行保持原有并发度。 |
+| 选择 | 按题并发，共享选择日志仍有写锁。 |
+
+`SQL_READERS=1` 可恢复探索、修订阶段逐条执行 SQL 的方式，同时保留模型请求并发。`--workers 1` 使任务串行。修订只处理执行报错的候选，等待读取名额的时间不占查询时限。探索仍不设 SQL 时限，重复 SQL 仍逐次执行。各阶段在进程内缓存只读的题目、方言和模式元数据，文件被替换后会重新读取。
+
+进度条按题统计探索和选择，按候选统计生成、执行和修订。文档构建、嵌入、初始检索、合并和导出仍顺序执行。基础设施出错时停止提交新任务，等待在途任务结束，保留已完成单元。两个并发参数都写入实验清单，改变参数或升级代码后，使用新的 `RUN_ID` 或 `OUTPUT_DIR`。
+
+```bash
+# 默认并发配置
+bash exp_bird.sh
+
+# 对照实验，只将探索和修订的 SQLite 查询改为串行
+RUN_ID=serial01 SQL_READERS=1 bash exp_bird.sh
+```
 
 BIRD 默认 `RUN_ID=run01`。CPU 模式在默认目录名中加入 `_cpu`，例如 `outputs/autolink_bird-minidev_Qwen3-8B_main_temp_explore0.6_generate1.0_revise0.6_select0.6_top30_cpu_run01/`。显式传入的 `OUTPUT_DIR` 优先。使用相同配置和目录续跑。
 
@@ -261,6 +281,8 @@ LLM的 `candidate_index` 从0开始，`call_index` 从1开始；探索/修订的
 - 旧日志缺少的题目归属、嵌入usage和启动耗时无法补算，汇总会标记未归属/旧格式记录。为了取得完整统计，应使用新的运行ID。
 
 BIRD 实验成功后，可直接查看运行目录中的 `summary.json`。
+
+在 `summary.json` 的 `stage_metrics` 和 `output.jsonl` 每题的 `metrics` 中，`sql_read_count` 统计已记录的 SQLite 调用，`sql_queue_seconds_sum` 和 `sql_elapsed_seconds_sum` 分别累计等待读取名额和调用耗时。调用耗时包含连接、读取和处理结果，批量执行还包含写结果文件。并发调用的耗时会重叠，阶段实际用时看 `wall_seconds_sum`。每题的 `unit_attempts[].sql_reads` 保留每次调用的序号、SQL 摘要值和两项秒数。批量执行不申请读取名额，排队时间记为 0。
 
 执行与探索、修订均通过数据层的只读SQLite连接，仅可访问登记数据库；执行/修订有SQL时间限制，探索不设置查询时限。保留原方法把空结果交给修订的行为。模型输出超限时，探索阶段记录题目失败；SQL 生成或修订阶段按候选记录到 `errors/candidates/<instance_id>/<cid>.json`，续跑跳过该候选，其他候选仍参与生成、执行和选择。若所有候选均超限，记录题目失败并导出空 SQL。选择阶段若两两比较超限，该场弃票，按已有票数选择，平票沿用原有顺序。超限调用的响应和用量保存在 `calls.jsonl`。网络/服务异常或非超限的无最终内容仍中止阶段，保留续跑能力，不把未处理尾部评分为错误。未将模型响应当作正确性标签，当前入口不自动计算EX。
 

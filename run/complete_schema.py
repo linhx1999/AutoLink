@@ -18,7 +18,6 @@ import argparse
 
 client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), base_url=os.environ.get("OPENAI_BASE_URL"))
 bigquery_credential_paths = glob.glob(os.path.join("bigquery_credentials", "**", "*.json"), recursive=True)
-sqlite_lock = threading.Lock()
 credential_usage_count = {}
 credential_lock = threading.Lock()
 
@@ -75,7 +74,7 @@ def restore_instance_state(instance_id: str, log_path: str):
 def thread_safe_sql_execution(instance_id, sql, db_name):
     # if instance_id.startswith("local"):
     if data_layer.dialect(instance_id) == "sqlite":
-        with sqlite_lock:
+        with data_layer.sqlite_read(sql):
             return sql_execution(instance_id, sql, db_name)
     else:
         return sql_execution(instance_id, sql, db_name)
@@ -238,12 +237,8 @@ def process_instance_batch(batch_instances, log_path):
             sql_type = SQLITE
             sql_optimization = SQLITE_DIALECT_OPTIMIZATION
 
-        with open(documents_path, "r", encoding="utf-8") as f:
-            documents = json.load(f)
-
-        # with open("spider2_data.json", "r", encoding="utf-8") as f:
-        with open(data_layer.question_file(), "r", encoding="utf-8") as f:
-            spider2_data = json.load(f)
+        documents = data_layer.read_metadata(documents_path)
+        spider2_data = data_layer.read_metadata(data_layer.question_file())
         
         if instance_id not in spider2_data:
             # raise ValueError(f"Instance ID {instance_id} not found in spider2_data.json")

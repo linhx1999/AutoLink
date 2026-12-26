@@ -14,7 +14,6 @@ import numpy as np
 import argparse
 
 bigquery_credential_paths = glob.glob(os.path.join("bigquery_credentials", "**", "*.json"), recursive=True)
-sqlite_lock = threading.Lock()
 credential_usage_count = {}
 credential_lock = threading.Lock()
 
@@ -171,8 +170,9 @@ def execute(sql_query, id, db, candidate_idx, log_path, task):
         # local_path = f'resource/databases/spider2-localdb/{db}.sqlite'
         local_path = data_layer.sqlite_path(db)
         try:
-            func_timeout(10 * 60, query_database_pandas,
-                         args=(local_path, is_save, sql_query, id, candidate_idx, log_path, task))
+            with data_layer.sqlite_read(sql_query, limited=False):
+                func_timeout(10 * 60, query_database_pandas,
+                             args=(local_path, is_save, sql_query, id, candidate_idx, log_path, task))
         except FunctionTimedOut:
             with open(error_file, "w", encoding="utf-8") as f:
                 f.write("Execute timeout: exceed 10min")

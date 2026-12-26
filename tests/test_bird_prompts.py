@@ -164,6 +164,18 @@ class BirdSmokeTest(unittest.TestCase):
         self.assertIn("SELECT COUNT(*) FROM students", (output / "predict_dev.json").read_text())
         config = json.loads((output / "run_config.json").read_text())
         self.assertEqual(config["prompt_hashes"], builder.prompt_hashes("bird"))
+        self.assertEqual(config["settings"]["SQL_READERS"], "4")
+        question = json.loads((output / "output.jsonl").read_text())
+        self.assertEqual(question["metrics"]["sql_read_count"], 2)
+        reads = {u["stage"]: u["sql_reads"] for u in question["unit_attempts"] if u["sql_reads"]}
+        self.assertEqual(set(reads), {"execute", "revise"})
+        for attempts in reads.values():
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(attempts[0]["ordinal"], 1)
+            self.assertGreaterEqual(attempts[0]["queue_seconds"], 0)
+            self.assertGreater(attempts[0]["elapsed_seconds"], 0)
+        summary = json.loads((output / "summary.json").read_text())
+        self.assertEqual(sum(r["sql_read_count"] for r in summary["stage_metrics"]), 2)
         with (root / "run/prompts/bird_precision.md").open("a") as handle:
             handle.write("\nNew precision instruction.\n")
         changed = run()

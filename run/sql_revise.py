@@ -18,7 +18,6 @@ from config import *
 from prompt_builder import sql_guidelines
 
 bigquery_credential_paths = glob.glob(os.path.join("bigquery_credentials", "**", "*.json"), recursive=True)
-sqlite_lock = threading.Lock()
 credential_usage_count = {}
 credential_lock = threading.Lock()
 
@@ -176,7 +175,7 @@ def execute_sql(instance_id, sql, db_name):
 def thread_safe_sql_execution(instance_id, sql, db_name):
     # if instance_id.startswith("local"):
     if data_layer.dialect(instance_id) == "sqlite":
-        with sqlite_lock:
+        with data_layer.sqlite_read(sql):
             return execute_sql(instance_id, sql, db_name)
     else:
         return execute_sql(instance_id, sql, db_name)

@@ -171,10 +171,23 @@ def unit_scope(output, stage, key):
     fields = dict(identity(output, iid), output_dir=str(Path(output).resolve()), stage=stage,
                   unit=key, candidate_index=int(candidate) if candidate.isdigit() else None,
                   _counts={})
-    with scope(**fields):
-        with span(output, "units") as record:
-            with scope(unit_attempt_id=record.id):
-                yield record
+    with (
+        scope(**fields),
+        span(output, "units") as record,
+        scope(unit_attempt_id=record.id, _sql_reads=record.data.setdefault("sql_reads", [])),
+    ):
+        yield record
+
+
+def record_sql_read(sql, *, queue_seconds, elapsed_seconds):
+    reads = (_context.get() or {}).get("_sql_reads")
+    if reads is not None:
+        reads.append({
+            "ordinal": len(reads) + 1,
+            "sql_sha256": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+            "queue_seconds": queue_seconds,
+            "elapsed_seconds": elapsed_seconds,
+        })
 
 
 def usage_dict(usage):
@@ -236,6 +249,16 @@ def _call_row(path, record, backend):
             "reasoning_tokens": completion_details.get("reasoning_tokens"),
             "cached_tokens": prompt_details.get("cached_tokens"),
             "finish_reason": record.get("finish_reason")}
+
+
+def _sql_stats(units):
+    reads = [read for unit in units for read in unit.get("sql_reads", [])]
+    stats = {"sql_read_count": len(reads)}
+    for key in ("queue_seconds", "elapsed_seconds"):
+        for stat, value in _latency(read[key] for read in reads).items():
+            if stat != "count":
+                stats[f"sql_{key}_{stat}"] = value
+    return stats
 
 
 def _call_stats(rows):
@@ -327,6 +350,7 @@ def summarize(output):
     for stage in stage_names:
         row = {"stage": stage}
         attempts = [r for r in stages if r.get("stage") == stage]
+        row.update(_sql_stats(r for r in units if r.get("stage") == stage))
         row.update(attempts=len(attempts), unfinished_attempts=sum(r["status"] == "started" for r in attempts),
                    wall_seconds_sum=_sum_known(r.get("seconds") for r in attempts),
                    skipped_attempts=sum(r["status"] == "skipped" for r in attempts))
@@ -352,6 +376,7 @@ def summarize(output):
                "unfinished_units": sum(r["status"] == "started" for r in active),
                "active_seconds_sum": _sum_known(r.get("seconds") for r in active),
                "observed_span_seconds_sum": sum(spans) if spans else None}
+        row.update(_sql_stats(active))
         for backend in ("llm", "embedding"):
             stats = _call_stats([r for r in calls if r.get("instance_id") == iid and r["backend"] == backend])
             row.update(_flat_stats(backend, stats))
@@ -373,6 +398,9 @@ def summarize(output):
             "attempts": "Persisted client attempts, not confirmed server executions; started may be in progress or interrupted.",
             "tokens": "Sum of reported fields only; missing usage is null, never estimated. Reasoning tokens are a subset of completion tokens, not an additional total.",
             "latency": "Client API round-trip seconds, including network/queue time, not GPU time; percentiles use nearest rank.",
+            "sql_reads": "SQLite call timing in seconds. Queue measures the exploration/revision reader wait. "
+                         "Elapsed includes connection and result handling, including candidate CSV writes. "
+                         "Concurrent call times overlap. Only completed timing records are counted.",
             "wall_time": "Sum of finalized launch session durations, including validation, preparation and resume checks but excluding final summary generation; excludes downtime between launches. Unfinished sessions have unknown full duration.",
             "question_time": "active_seconds_sum sums unit-attempt wall time; observed_span_seconds_sum includes gaps between a question's units within each session, excluding downtime. Neither is a sum of parallel API latencies.",
             "shared_embedding": "Document embedding batches are shared preprocessing and are not assigned to individual questions.",
