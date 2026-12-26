@@ -1,12 +1,14 @@
-"""Shared vLLM embeddings configuration for documents and retrieval queries."""
-from dataclasses import asdict, dataclass
+"""Shared CPU or HTTP embeddings for documents and retrieval queries."""
 import math
 import os
 import threading
 import time
+from dataclasses import asdict, dataclass
+from importlib.metadata import version
 from pathlib import Path
-import telemetry
 from urllib.parse import urlparse
+
+import telemetry
 
 
 @dataclass(frozen=True)
@@ -16,30 +18,41 @@ class EmbeddingConfig:
     dimensions: int
     max_tokens: int
     backend: str = "vllm"
+    model_path: str = ""
 
     @classmethod
     def from_env(cls):
+        url = os.environ.get("EMBEDDING_BASE_URL", "").rstrip("/")
+        path = Path(os.environ.get("EMBEDDING_MODEL_PATH", "/root/autodl-tmp/models/bge-m3"))
         config = cls(
-            os.environ.get("EMBEDDING_BASE_URL", "http://127.0.0.1:8001/v1").rstrip("/"),
-            os.environ.get("EMBEDDING_MODEL", "BAAI/bge-large-en-v1.5"),
+            url,
+            os.environ.get("EMBEDDING_MODEL", "bge-m3"),
             int(os.environ.get("EMBEDDING_DIMENSIONS", "0")),
-            int(os.environ.get("EMBEDDING_MAX_TOKENS", "512")),
-            os.environ.get("EMBEDDING_BACKEND", "vllm"),
+            int(os.environ.get("EMBEDDING_MAX_TOKENS", "8192")),
+            os.environ.get("EMBEDDING_BACKEND", "vllm") if url else "sentence-transformers-cpu",
+            "" if url else str(path.expanduser().resolve()),
         )
         if config.dimensions < 0 or config.max_tokens <= 0:
             raise ValueError("EMBEDDING_DIMENSIONS must be >= 0 and EMBEDDING_MAX_TOKENS > 0")
-        if not config.model or urlparse(config.base_url).scheme not in ("http", "https"):
+        if not url and (config.dimensions not in (0, 1024) or not 2 <= config.max_tokens <= 8192):
+            raise ValueError("Local BGE-M3 requires 1024 dimensions and 2 to 8192 tokens")
+        if not config.model or (url and urlparse(url).scheme not in ("http", "https")):
             raise ValueError("Invalid embedding model or service URL")
         return config
 
     def signature(self):
-        return {"truncation_side": "right", **asdict(self)}
+        fields = asdict(self)
+        if self.base_url:
+            del fields["model_path"]  # Preserve existing HTTP index signatures.
+        else:
+            fields["encoder_version"] = version("sentence-transformers")
+        return {"truncation_side": "right", **fields}
 
 
 class EmbeddingClient:
     def __init__(self, config=None, client=None):
         self.config = config or EmbeddingConfig.from_env()
-        if client is None:
+        if client is None and self.config.base_url:
             from openai import DefaultHttpxClient, OpenAI
             local = urlparse(self.config.base_url).hostname in ("localhost", "127.0.0.1", "::1")
             client = OpenAI(
@@ -72,7 +85,8 @@ class EmbeddingClient:
         fields = telemetry.call_metadata("embedding")
         record = telemetry.Record(
             Path(output) / "embedding_calls",
-            **fields, request=telemetry.embedding_request_metadata(request), endpoint=self.config.base_url,
+            **fields, request=telemetry.embedding_request_metadata(request),
+            endpoint=self.config.base_url or self.config.backend,
             ttft_seconds=None, ttft_unavailable_reason="embedding_response_not_streamed",
         ) if output else None
         started = time.perf_counter()
@@ -80,11 +94,23 @@ class EmbeddingClient:
         usage = None
         api_seconds = None
         try:
-            response = self.client.embeddings.create(**request)
-            received = True
+            if self.config.base_url:
+                response = self.client.embeddings.create(**request)
+                received = True
+                usage = telemetry.usage_dict(getattr(response, "usage", None))
+                rows = sorted(response.data, key=lambda row: row.index)
+                if [row.index for row in rows] != list(range(len(texts))):
+                    raise ValueError("Embedding service returned missing or duplicate indices")
+                vectors = [row.embedding for row in rows]
+            else:
+                from bge_m3 import encode_bge_m3
+
+                dense, count = encode_bge_m3(self.config.model_path, texts, self.config.max_tokens)
+                received = True
+                usage = {"prompt_tokens": count, "total_tokens": count}
+                vectors = dense.tolist()
             api_seconds = time.perf_counter() - started
-            usage = telemetry.usage_dict(getattr(response, "usage", None))
-            vectors = self._validate_response(response, texts)
+            self._validate_vectors(vectors, texts)
         except BaseException as exc:
             if record:
                 record.finish(
@@ -99,22 +125,20 @@ class EmbeddingClient:
                           api_seconds=api_seconds, dimensions=len(vectors[0]))
         return vectors
 
-    def _validate_response(self, response, texts):
-        rows = sorted(response.data, key=lambda row: row.index)
-        if [row.index for row in rows] != list(range(len(texts))):
-            raise ValueError("Embedding service returned missing or duplicate indices")
-        vectors = [row.embedding for row in rows]
+    def _validate_vectors(self, vectors, texts):
+        if len(vectors) != len(texts):
+            raise ValueError("Embedding count differs from input count")
         dimension = len(vectors[0])
         if not dimension or any(len(v) != dimension or not all(math.isfinite(x) for x in v)
                                 for v in vectors):
-            raise ValueError("Embedding service returned invalid vectors")
-        if self.config.dimensions and dimension != self.config.dimensions:
+            raise ValueError("Embedding backend returned invalid vectors")
+        expected = self.config.dimensions if self.config.base_url else 1024
+        if expected and dimension != expected:
             raise ValueError("Embedding response dimension differs from configured dimensions")
         with self._lock:
             if self._dimension is not None and dimension != self._dimension:
-                raise ValueError("Embedding service changed output dimensions")
+                raise ValueError("Embedding backend changed output dimensions")
             self._dimension = dimension
-        return vectors
 
     def encode(self, texts, convert_to_numpy=True):
         single = isinstance(texts, str)

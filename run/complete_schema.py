@@ -6,6 +6,7 @@ from retrieve_topk_schema import get_next_k_results
 from utils import *
 from tqdm import tqdm
 from config import *
+from prompt_builder import sql_guidelines
 from openai import OpenAI
 import glob
 import numpy as np
@@ -275,7 +276,7 @@ def process_instance_batch(batch_instances, log_path):
 
         system_prompt = SCHEMA_LINKING.format(
             SQL_TYPE=sql_type,
-            SQL_OPTIMIZATION=sql_optimization,
+            SQL_OPTIMIZATION=sql_guidelines(sql_optimization),
         )
         
         messages = [
@@ -363,7 +364,7 @@ def process_instance_batch(batch_instances, log_path):
                         top_k=3,
                         cache_dir=cache_path,
                         status_dir=status_path,
-                        device="cuda:0")
+                    )
 
                     new_results = ""
                     for result in semantic_results:

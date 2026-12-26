@@ -23,9 +23,19 @@ export DATASET="bird"
 export SPLIT="${SPLIT:-minidev}"
 # 按 AutoLink 论文附录 C 的 BIRD 设置，初始检索默认召回 30 列。
 export TOP_N="${TOP_N:-30}"
+
+# 默认在实验进程内用 CPU 编码。显式设置服务地址时沿用外部嵌入接口。
+export EMBEDDING_BASE_URL="${EMBEDDING_BASE_URL:-}"
+export EMBEDDING_API_KEY="${EMBEDDING_API_KEY:-EMPTY}"
+export EMBEDDING_MODEL="${EMBEDDING_MODEL:-bge-m3}"
+export EMBEDDING_MODEL_PATH="${EMBEDDING_MODEL_PATH:-/root/autodl-tmp/models/bge-m3}"
+export EMBEDDING_DIMENSIONS="${EMBEDDING_DIMENSIONS:-0}"
+export EMBEDDING_MAX_TOKENS="${EMBEDDING_MAX_TOKENS:-8192}"
+EMBEDDING_TAG=""
+if [[ -z "$EMBEDDING_BASE_URL" ]]; then EMBEDDING_TAG="_cpu"; fi
 RUN_ID="${RUN_ID:-run01}"
 export AUTOLINK_RUN_ID="$RUN_ID"
-export RUN_TAG="${RUN_TAG:-main_${TEMP_TAG}_top${TOP_N}_${RUN_ID}}"
+export RUN_TAG="${RUN_TAG:-main_${TEMP_TAG}_top${TOP_N}${EMBEDDING_TAG}_${RUN_ID}}"
 
 USER_ARGS=()
 while (($#)); do
@@ -44,17 +54,6 @@ export OPENAI_API_KEY="${OPENAI_API_KEY:-EMPTY}"
 export MAX_TOKENS="${MAX_TOKENS:-16384}"
 # 模型请求超时（秒）；覆盖探索、SQL生成、修订和选择阶段。
 export MODEL_TIMEOUT="${MODEL_TIMEOUT:-1800}"
-
-# 嵌入服务配置（独立vLLM服务；GPU在服务启动时指定）
-export EMBEDDING_BASE_URL="${EMBEDDING_BASE_URL:-http://127.0.0.1:9000/v1}"
-export EMBEDDING_API_KEY="${EMBEDDING_API_KEY:-EMPTY}"
-# 与vLLM的 --served-model-name 一致。
-export EMBEDDING_MODEL="${EMBEDDING_MODEL:-bge-m3}"
-# 0表示使用模型原生维度，不向API传递dimensions；BGE-M3和bge-large-en-v1.5原生均为1024维。
-# 非0仅用于支持Matryoshka的模型；BGE-M3请保持0，显式传递dimensions会被vLLM拒绝。
-export EMBEDDING_DIMENSIONS="${EMBEDDING_DIMENSIONS:-0}"
-# 每条嵌入输入的token上限，超过时从右侧截断（保留开头）；不应超过服务的max-model-len。
-export EMBEDDING_MAX_TOKENS="${EMBEDDING_MAX_TOKENS:-8192}"
 
 export DATA_ROOT="${DATA_ROOT:-../datasets/bird}"
 # 同一阶段并发处理的题目数；设为1恢复串行。

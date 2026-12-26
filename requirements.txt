@@ -5,6 +5,8 @@ pandas==2.3.3
 tqdm
 openai
 func_timeout
+# In-process BGE-M3 for CPU retrieval
+sentence-transformers==6.3.0
 
 # Cloud database backends
 snowflake-connector-python

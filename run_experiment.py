@@ -29,6 +29,7 @@ import telemetry
 import progress
 import bird_results
 from model_errors import ExperimentFailure, OutputTokenLimit
+from prompt_builder import prompt_hashes
 
 LINK_STAGES = [
     "embeddings",
@@ -51,10 +52,6 @@ ENV_DEFAULTS = {
     "GENERATE_TEMPERATURE": "0.6",
     "REVISE_TEMPERATURE": "0",
     "SELECT_TEMPERATURE": "0",
-    "EMBEDDING_MODEL": "BAAI/bge-large-en-v1.5",
-    "EMBEDDING_BASE_URL": "http://127.0.0.1:8001/v1",
-    "EMBEDDING_DIMENSIONS": "0",
-    "EMBEDDING_MAX_TOKENS": "512",
 }
 
 
@@ -633,7 +630,7 @@ def main() -> None:
     if args.prepare_only:
         args.stage = "prepare"
     from embedding_client import EmbeddingConfig
-    EmbeddingConfig.from_env()
+    embedding = EmbeddingConfig.from_env()
     layout = data.resolve_dataset(args.data_root, args.dataset, args.database_root, args.split)
     questions = layout.load_questions()
     if args.limit < 0 or args.limit > len(questions):
@@ -657,6 +654,15 @@ def main() -> None:
                 default = os.environ.get("TEMPERATURE", default)
             settings[key] = os.environ.get(key, default)
         settings["WORKERS"] = str(args.workers)
+        settings.update(
+            EMBEDDING_MODEL=embedding.model,
+            EMBEDDING_BASE_URL=embedding.base_url,
+            EMBEDDING_DIMENSIONS=str(embedding.dimensions),
+            EMBEDDING_MAX_TOKENS=str(embedding.max_tokens),
+        )
+        if not embedding.base_url:
+            # Subprocesses run in the output directory. Resolve relative paths once here.
+            settings["EMBEDDING_MODEL_PATH"] = embedding.model_path
         if int(settings["MAX_TOKENS"]) <= 0:
             raise ValueError("MAX_TOKENS must be positive")
         manifest = {
@@ -667,8 +673,10 @@ def main() -> None:
             "instances": [q.instance_id for q in questions],
             "input_hashes": layout.source_hashes(questions),
             "settings": settings,
+            "embedding": embedding.signature(),
             "model": os.environ.get("MODEL_NAME"),
             "endpoint": os.environ.get("OPENAI_BASE_URL"),
+            "prompt_hashes": prompt_hashes(layout.dataset),
             "code_hashes": {
                 str(p.relative_to(ROOT)): data.file_hash(p)
                 for p in [ROOT / "run_experiment.py", *sorted((ROOT / "run").glob("*.py"))]
@@ -705,6 +713,10 @@ def main() -> None:
                     env["AUTOLINK_SESSION_ID"] = session.id
                     env["AUTOLINK_RUN_ID"] = manifest["run_id"]
                     env.update(settings)
+                    if not embedding.base_url:
+                        # LLM requests go to a separate service, so all local stages can run on CPU.
+                        env["CUDA_VISIBLE_DEVICES"] = ""
+                        env["HF_HUB_OFFLINE"] = "1"
                     env.setdefault("TOKENIZERS_PARALLELISM", "false")
                     env["AUTOLINK_DATASET_CONFIG"] = str(runtime_path)
                     env["AUTOLINK_OUTPUT_DIR"] = str(output)

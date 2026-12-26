@@ -78,7 +78,7 @@ def find_with_name(column_name: str, table_name: str, db_name: str, embed_path: 
         return result
 
 def _retrieve_with_device_filtered(question: str, db_name: str, embed_path: str, 
-                                 excluded_indices: set, top_k: int = 5, device: str = "cuda:0"):
+                                 excluded_indices: set, top_k: int = 5, device: str | None = None):
     from model_manager import model_manager
     index_path = os.path.join(embed_path, db_name, "index.faiss")
     config_path = Path(embed_path, db_name, "embedding_config.json")
@@ -162,7 +162,7 @@ def save_instance_status(instance_id: str, status_dir: str, status_data: dict):
 
 
 def get_next_k_results(instance_id: str, question: str, db_name: str, embed_path: str, 
-                      top_k: int, cache_dir: str, status_dir: str, device: str):
+                      top_k: int, cache_dir: str, status_dir: str, device: str | None = None):
     cache = load_instance_cache(instance_id, cache_dir)
     status = load_instance_status(instance_id, status_dir)
     
@@ -229,16 +229,14 @@ def process_batch_with_device(batch_items, device_id, top_k, log_dir):
     #         model_manager.load_model(device="cpu")
     from model_manager import model_manager
     model_manager.load_model()
-    print(f"process {os.getpid()}: using vLLM embedding service")
+    backend = model_manager.get_model().config.backend
 
     batch_results = {}
     
     cache_dir = os.path.join(log_dir, "cache")
     status_dir = os.path.join(log_dir, "status")
     
-    device = f"cuda:{device_id}"
-    
-    for instance_id, item in tqdm(batch_items.items(), desc=f"GPU {device_id} - 进程 {os.getpid()}"):
+    for instance_id, item in tqdm(batch_items.items(), desc=f"{backend} - 进程 {os.getpid()}"):
         question = item["question"]
         db_name = item["db_name"]
 
@@ -252,7 +250,6 @@ def process_batch_with_device(batch_items, device_id, top_k, log_dir):
             top_k=top_k,
             cache_dir=cache_dir,
             status_dir=status_dir,
-            device=device
         )
 
         table_candidates = []
@@ -293,7 +290,7 @@ def process_batch_with_device(batch_items, device_id, top_k, log_dir):
     return batch_results
 
 
-def retrieve_additional(instance_id: str, question: str, additional_k: int, log_dir: str, device: str = "cuda:0"):
+def retrieve_additional(instance_id: str, question: str, additional_k: int, log_dir: str, device: str | None = None):
     cache_dir = os.path.join(log_dir, "cache")
     status_dir = os.path.join(log_dir, "status")
     

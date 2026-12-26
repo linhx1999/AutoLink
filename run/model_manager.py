@@ -71,7 +71,7 @@
 #
 # model_manager = ModelManager()
 
-"""Process-local shared client for the vLLM embedding service."""
+"""Process-local shared client for CPU or HTTP embeddings."""
 import threading
 from embedding_client import EmbeddingClient, EmbeddingConfig
 
@@ -83,7 +83,7 @@ class ModelManager:
         self.model_lock = threading.Lock()
 
     def load_model(self, model_path=None, device=None):
-        # Legacy device arguments remain accepted; inference devices belong to the server.
+        # Legacy device arguments remain accepted. The embedding backend chooses the device.
         config = EmbeddingConfig.from_env()
         if model_path is not None and model_path != config.model:
             raise ValueError("Set EMBEDDING_MODEL consistently for documents and queries")

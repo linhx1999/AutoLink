@@ -15,6 +15,7 @@ from func_timeout import func_timeout, FunctionTimedOut
 from openai import OpenAI
 
 from config import *
+from prompt_builder import sql_guidelines
 
 bigquery_credential_paths = glob.glob(os.path.join("bigquery_credentials", "**", "*.json"), recursive=True)
 sqlite_lock = threading.Lock()
@@ -211,7 +212,7 @@ class SQLReviser:
             .replace("{QUESTION}", question)
             .replace("{SQL}", sql)
             .replace("{ERROR_MESSAGE}", execution)
-            .replace("{SQL_DIALECT_OPTIMIZATION}", sql_type)
+            .replace("{SQL_DIALECT_OPTIMIZATION}", sql_guidelines(sql_type))
             .replace("{SQL_TYPE}", dialect)
         )
 

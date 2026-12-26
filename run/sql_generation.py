@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Tuple
 from openai import OpenAI
 from config import *
+from prompt_builder import sql_guidelines
 from tqdm import tqdm
 
 class Config:
@@ -57,7 +58,7 @@ class SQLGenerator:
 
         prompt = SQL_GENERATION.replace("{PROMPT}", schema)
         prompt = prompt.replace("{QUESTION}", question)
-        prompt = prompt.replace("{SQL_DIALECT_OPTIMIZATION}", sql_type)
+        prompt = prompt.replace("{SQL_DIALECT_OPTIMIZATION}", sql_guidelines(sql_type))
         prompt = prompt.replace("{SQL_TYPE}", dialect)
 
         messages = [

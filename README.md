@@ -106,13 +106,7 @@ If you find this repo helpful, please cite our work:
 bash scripts/start_models/Qwen3-8B.sh
 ```
 
-默认模型 `/root/autodl-tmp/models/Qwen3-8B`，服务名 `Qwen3-8B`，监听 `127.0.0.1:8000`，GPU 0、单卡张量并行、上下文 65536、最多32条并发序列、显存比例0.90，模型精度为 `auto`。保留默认思考模式，使用 `qwen3` reasoning parser。AutoLink 自行解析文本工具指令，故不启用 vLLM 原生工具调用参数。退出只清理本服务进程组。
-
-可通过环境变量指定 GPU、Python、监听地址和端口，例如：
-
-```bash
-CUDA_VISIBLE_DEVICES=1 HOST=0.0.0.0 PORT=8000 bash scripts/start_models/Qwen3-8B.sh
-```
+默认模型为 `/root/autodl-tmp/models/Qwen3-8B`，服务名 `Qwen3-8B`，监听 `127.0.0.1:8000`。当前启动脚本使用 GPU 0 和 1，张量并行度 2，上下文上限 40960，最多 8 条并发序列，显存比例 0.85。已有同名的兼容服务时可以直接复用。BIRD 默认在 CPU 上编码列文档和查询，无需给嵌入模型预留显存。
 
 每次实验使用单独命名的 run 脚本，集中设置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`MODEL_NAME`、数据路径、预算及输出目录，并直接调用所需 Python 阶段。不要调用会覆盖环境变量的原始通用 shell 入口。本地 Qwen3-8B 实验的接口地址为 `http://127.0.0.1:8000/v1`，模型名为 `Qwen3-8B`。Mini-Dev 独立实验入口见下文；该入口只完成静态与数据准备检查，尚未执行模型实验。
 
@@ -150,29 +144,42 @@ OUTPUT_DIR=outputs/spider2_smoke bash exp_spider2_lite_sqlite.sh --limit 2 --sta
 
 默认执行 `--stage all`（完整实验及自动续跑）；`validate` 仅检查数据；`prepare` 生成在线数据、元数据和字段文档，不下载模型、不建向量索引；`link` 继续构建索引并完成Schema探索；`sql` 要求同输出目录已有完整link阶段，再执行候选生成、执行、修订与投票；`all` 执行完整流程。`--check`、`--prepare-only` 分别等价于 validate、prepare；不再提供 `--run` 开关。默认 `limit=0`，即读取当前数据集全量样本，脚本不固定135或500。需要小样本时显式传 `--limit 2`（也兼容环境变量 `LIMIT`），并指定独立 `OUTPUT_DIR`；不能把子集结果视为全量。
 
-独立脚本配置模型、接口、数据路径和输出目录，并设置分阶段温度和 `MAX_TOKENS=16384`；其他参数使用统一入口默认值，可按需通过环境变量覆盖。脚本使用现有环境，不创建或安装环境。Qwen3-8B端点默认为 `http://127.0.0.1:8000/v1`；模型需另行启动。实验脚本恢复原版初始检索数量：BIRD 和 Spider2 均为 `TOP_N=100`，均支持环境变量覆盖。直接调用Python入口时 `TOP_N` 默认仍为100。补充检索数量固定为3。其余默认5候选、16384输出token，不显式设置随机种子；探索、生成、修订、选择分别使用 `EXPLORE_TEMPERATURE=0`、`GENERATE_TEMPERATURE=0.6`、`REVISE_TEMPERATURE=0`、`SELECT_TEMPERATURE=0`。显式设置旧变量 `TEMPERATURE` 会覆盖未单独指定的阶段默认值；客户端不再传入 `top_p` 或采样 `top_k`，保留默认思考；原探索10轮、修订5轮。嵌入通过独立vLLM服务调用，文档和查询共用 `EMBEDDING_*` 配置，GPU由服务端指定。统一入口按阶段调度原生函数以明确传播阶段错误，不改变提示词或新增模式修复算法。
+两个实验脚本默认连接 `http://127.0.0.1:8000/v1`。BIRD 初检默认取 30 列，Spider2-Lite 取 100 列，可通过 `TOP_N` 覆盖。每次补检取 3 列。两个脚本均默认生成 5 条候选，单次输出上限 16384 token。探索、生成、修订、选择的默认温度分别为 0.6、1.0、0.6、0.6。客户端不显式设置随机种子或思考开关。
 
-嵌入服务配置集中在 `exp_bird.sh`，默认使用本地 BGE-M3 服务：
+### BIRD 精度提示
 
-| 参数 | BIRD脚本默认值 | 用途 |
-| --- | --- | --- |
-| `EMBEDDING_BASE_URL` | `http://127.0.0.1:9000/v1` | 独立嵌入服务地址 |
-| `EMBEDDING_API_KEY` | `EMPTY` | 嵌入服务密钥，不写入清单 |
-| `EMBEDDING_MODEL` | `/root/autodl-tmp/models/bge-m3` | 与服务的 served-model-name 一致 |
-| `EMBEDDING_DIMENSIONS` | `0` | 使用模型原生维度，不传 dimensions；BGE-M3与bge-large-en-v1.5原生均为1024维 |
-| `EMBEDDING_MAX_TOKENS` | `8192` | 每条嵌入输入的token上限，通过 truncate_prompt_tokens 由服务端从右侧截断，保留前N个token |
+`exp_bird.sh` 按数据集自动启用 [BIRD 精度提示](run/prompts/bird_precision.md)，MiniDev 和 Dev 共用。探索、生成和修订默认保留原始数值精度，题目或外部知识明确要求时才舍入，避免中间步骤提前舍入。
 
-BGE-M3与bge-large-en-v1.5的原生向量维度均为1024。配置值 `0` 表示使用原生维度，并非输出0维向量；请求中省略 `dimensions`，避免vLLM拒绝非Matryoshka模型的显式维度参数。正数仅适用于支持Matryoshka的模型；客户端不会自行截断或填充向量。输入token上限应不超过服务的 `--max-model-len`。这些参数与LLM生成的 `MAX_TOKENS` 相互独立。[vLLM嵌入接口说明](https://docs.vllm.ai/en/v0.19.0/models/pooling_models/embed/)
+[提示构建器](run/prompt_builder.py) 只替换 [原有模板](run/config.py) 的精度段。返回列、名称与 ID、行数限制、投票和评测规则均保持原样。Spider2-Lite SQLite 直接使用原模板。BIRD 实验清单的 `prompt_hashes` 记录精度文件的哈希，模板更新后使用新的 `OUTPUT_DIR` 运行。
+
+### BIRD 的 CPU 嵌入
+
+在 AutoLink 根目录激活环境，首次使用时按 `requirements.txt` 安装依赖。确认 Qwen3-8B 服务已就绪后运行以下命令。
 
 ```bash
-# 单独启动嵌入服务，GPU编号在服务端指定；不会由实验脚本自动启动。
-CUDA_VISIBLE_DEVICES=0 bash scripts/start_models/bge-m3.sh
-
-# 在另一终端启动实验（LLM服务也需已启动）
-RUN_ID=run1 bash exp_bird.sh
+source .venv/bin/activate
+./exp_bird.sh --check
+./exp_bird.sh
 ```
 
-文档构建及问题/补充检索均通过 `/v1/embeddings` 获取向量，本地只构建和查询FAISS索引，不再加载SentenceTransformer。返回结果按index还原顺序，并校验数量、有限数值和维度；每个索引保存 `embedding_config.json`，查询配置不一致时拒绝复用。更换嵌入模型、服务配置或维度后需新建运行ID并重建索引。`EMBEDDING_DEVICE` 已移除，服务端通过 `CUDA_VISIBLE_DEVICES` 选择GPU。Python入口及Spider2脚本保留原模型名 `BAAI/bge-large-en-v1.5`、输入上限512作为默认配置，使用时需启动对应服务或覆盖为现有服务配置。
+默认沿用 AutoLink 上游代码的 `SentenceTransformer` 和 `model.encode(..., convert_to_numpy=True)` 接口。上游使用 BGE-Large-en-v1.5，这里改用本地 BGE-M3 权重，并指定 `device="cpu"`。列文档建索引、问题初检、探索补检共用编码配置，保留原有 FAISS 检索。各阶段是独立进程，首次编码时加载模型，进程内的并发查询共享同一份权重。使用 FP32、归一化的 1024 维稠密向量，输入从右侧截断。检查和准备阶段不会加载权重。
+
+| 参数 | BIRD 默认值 | 用途 |
+| --- | --- | --- |
+| `EMBEDDING_MODEL_PATH` | `/root/autodl-tmp/models/bge-m3` | CPU 模式的本地 BGE-M3 权重目录 |
+| `EMBEDDING_BASE_URL` | 空 | 留空使用 CPU，设置后调用外部 OpenAI 兼容嵌入接口 |
+| `EMBEDDING_MODEL` | `bge-m3` | 模型标识，外部模式下须匹配服务端模型名 |
+| `EMBEDDING_API_KEY` | `EMPTY` | 仅用于外部服务，不写入清单 |
+| `EMBEDDING_DIMENSIONS` | `0` | 使用原生维度，CPU 模式支持 0 或 1024 |
+| `EMBEDDING_MAX_TOKENS` | `8192` | 单条输入的 token 上限 |
+
+实验清单的 `embedding` 和 FAISS 索引的 `embedding_config.json` 记录后端、模型和编码参数。本地模式还记录权重目录与 sentence-transformers 版本。更换后端、权重或输入上限时使用新目录重建索引。即使模型名相同，不同推理精度也可能改变排名接近的列。
+
+如需复用原来的 vLLM 嵌入服务，可在服务就绪后执行下列命令。Spider2-Lite 启动脚本仍默认使用该服务。
+
+```bash
+EMBEDDING_BASE_URL=http://127.0.0.1:9000/v1 RUN_ID=run02 ./exp_bird.sh
+```
 
 BIRD 数据集与划分分开配置：`DATASET=bird`、`SPLIT=minidev`（默认）或 `SPLIT=dev`。`DATA_ROOT` 指向 BIRD 总目录，入口自动读取 `MINIDEV/mini_dev_sqlite.json` 或 `dev/dev.json`，数据库默认位于对应划分的 `dev_databases/`。当前只支持 SQLite；`--database_root` 可单独覆盖数据库路径。旧参数 `--dataset bird_minidev` 仍接受直接指向 Mini-Dev 的路径，Spider2 入口保持兼容。实验清单记录 dataset 和 split，防止不同划分混用检查点。
 
@@ -185,15 +192,9 @@ DATA_ROOT=/home/linhx/workspace/kouan/SAGE-SQL/datasets/bird \
 
 BIRD 脚本的并发度由 `WORKERS` 控制，可用 `WORKERS=4 bash exp_bird.sh` 或 `bash exp_bird.sh --workers 4` 调整，`--workers 1` 恢复串行；直接调用 Python 入口默认仍为1。并发作用于探索、SQL生成、执行、修订和选择阶段的不同题目；阶段依次执行。生成与执行阶段将全部（题目、候选编号）放入同一队列，修订队列仅包含执行报错的候选。控制台进度条显示已处理数、总数、耗时、预计剩余时间及完成、超限、跳过计数；探索和选择按题计数，生成、执行、修订按候选计数。文档构建、嵌入、初始检索和合并/导出仍顺序执行，原探索/修订中的SQLite锁保留。请求预算预留与共享选择日志受锁保护；基础设施错误停止提交新任务，等待已开始任务结束后向外传播，完成单元仍可续跑。`WORKERS` 记录在实验清单中，改变并发数时需使用新的运行ID或输出目录。
 
-BIRD 脚本通过显式 `RUN_ID` 区分实验，默认 `run1`，输出目录为 `outputs/autolink_bird_<split>_<模型>_<RUN_ID>/`。每次新实验修改脚本中的默认ID或通过环境变量指定不同ID；相同ID会复用检查点续跑。模型名中的 `/` 会替换为 `_`。需要续跑或分阶段执行时，指定相同的 `RUN_ID`、`OUTPUT_DIR` 或 `--output_dir`，并保持模型、参数及输入一致；命令行 `--output_dir` 优先于环境变量。
+BIRD 默认 `RUN_ID=run01`。CPU 模式在默认目录名中加入 `_cpu`，例如 `outputs/autolink_bird-minidev_Qwen3-8B_main_temp_explore0.6_generate1.0_revise0.6_select0.6_top30_cpu_run01/`。显式传入的 `OUTPUT_DIR` 优先。使用相同配置和目录续跑。
 
 ```bash
-# 一次启动，顺序执行run1、run2、run3
-bash exp_bird.sh --runs 3
-
-# 从run4开始，执行run4、run5（也可在脚本里修改RUNS）
-RUN_ID=run4 RUNS=2 bash exp_bird.sh
-
 # 指定不同ID，启动两次独立实验
 RUN_ID=run1 bash exp_bird.sh
 RUN_ID=run2 bash exp_bird.sh
@@ -315,12 +316,12 @@ Spider2直接使用官方 `evaluate.py --mode sql`，不再提供额外评估包
 
 ### 显式模型参数
 
-两份推理脚本显式配置：
+在 `exp_bird.sh` 中，可用以下环境变量设置生成温度、输出上限和本地模型路径。
 
 ```bash
-export GENERATE_TEMPERATURE="${GENERATE_TEMPERATURE:-0.6}"  # 其他阶段默认 0
-export MAX_TOKENS="${MAX_TOKENS:-16384}"        # 单次生成上限，包含思考token
-export EMBEDDING_BASE_URL="${EMBEDDING_BASE_URL:-http://127.0.0.1:8001/v1}"
+export GENERATE_TEMPERATURE="${GENERATE_TEMPERATURE:-1.0}"
+export MAX_TOKENS="${MAX_TOKENS:-16384}"
+export EMBEDDING_MODEL_PATH="${EMBEDDING_MODEL_PATH:-/root/autodl-tmp/models/bge-m3}"
 ```
 
-实验脚本仅设置客户端生成上限 `max_tokens=16384`，不设置或要求服务端返回 `max_model_len`。总上下文上限只由模型启动脚本控制；当前启动配置为65536。模型预检仅核对服务模型名，已完成全部模型阶段的续跑不要求服务仍在线。修改生成预算后需使用新的实验输出目录。
+实验脚本仅设置客户端生成上限 `max_tokens=16384`，不设置或要求服务端返回 `max_model_len`。总上下文上限只由模型启动脚本控制；当前 Qwen3-8B 脚本默认值为 40960。模型预检仅核对服务模型名，已完成全部模型阶段的续跑不要求服务仍在线。修改生成预算后需使用新的实验输出目录。

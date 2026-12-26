@@ -1,0 +1,4 @@
+- Decimal Precision:
+    - Preserve the original numerical precision unless explicitly requested by the question or external knowledge.
+    - Only apply rounding when explicitly required.
+    - Do not introduce unnecessary rounding in intermediate calculations.
