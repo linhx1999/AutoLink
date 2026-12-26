@@ -57,9 +57,9 @@ export MODEL_TIMEOUT="${MODEL_TIMEOUT:-1800}"
 
 export DATA_ROOT="${DATA_ROOT:-../datasets/bird}"
 # 同一阶段并发处理的题目数；设为1恢复串行。
-WORKERS="${WORKERS:-8}"
+WORKERS="${WORKERS:-16}"
 # 探索和修订阶段的 SQLite 读取上限。批量候选执行仍由 WORKERS 控制。
-export SQL_READERS="${SQL_READERS:-4}"
+export SQL_READERS="${SQL_READERS:-8}"
 
 echo "$RUN_ID -> $OUTPUT_DIR" >&2
 exec python "$REPO_DIR/run_experiment.py" \
