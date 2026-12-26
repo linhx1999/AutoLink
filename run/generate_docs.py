@@ -14,7 +14,7 @@ LOCALDB_PATH = data_layer.resource_path("databases/sqlite")
 DBS_PATH = [BIGQUERY_PATH, SNOWFLAKE_PATH, LOCALDB_PATH]
 
 # def generate_documents(db: str, output_path: str = "documents"):
-def generate_documents(db: str, output_path: str = None):
+def generate_documents(db: str, output_path: str = None, *, track=iter):
     output_path = output_path or data_layer.artifact_path("documents")
     if "bigquery" in db:
         output_file = "bigquery.json"
@@ -28,7 +28,7 @@ def generate_documents(db: str, output_path: str = None):
     subdirs = get_subdir(db)
     documents = {}
 
-    for subdir in subdirs:
+    for subdir in track(subdirs):
         documents[subdir] = {}
         subdir_path = os.path.join(db, subdir)
         json_files = get_json_files(subdir_path)

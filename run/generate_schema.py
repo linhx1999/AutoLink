@@ -1,7 +1,7 @@
 import os
 import json
 import data_layer
-from tqdm import tqdm
+from stage_progress import track
 import re
 import argparse
 
@@ -281,7 +281,8 @@ def generate_schema_prompt(log_path: str, is_initial: bool = False):
 
     schema_prompt = ""
 
-    for instance_id, schema_info in tqdm(candidates.items()):
+    stage = "initial_schema" if is_initial else "final_schema"
+    for instance_id, schema_info in track(stage, candidates.items()):
         db_name = schema_info["db_name"]
 
         # if instance_id.startswith("bq") or instance_id.startswith("ga"):

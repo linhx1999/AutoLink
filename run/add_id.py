@@ -4,14 +4,14 @@ import os
 import argparse
 import glob
 
-def fill_rule(initial_candidates):
+def fill_rule(initial_candidates, *, track=iter):
     # with open("spider2_data.json", "r", encoding="utf-8") as f:
     with open(data_layer.question_file(), "r", encoding="utf-8") as f:
             spider2_data = json.load(f)
 
     final_schemas =  {}
     
-    for instance_id, schema_info in initial_candidates.items():
+    for instance_id, schema_info in track(initial_candidates.items()):
         final_schemas[instance_id] = {}
         
         db_name = spider2_data[instance_id]["db_name"]
@@ -82,7 +82,7 @@ def fill_rule(initial_candidates):
         
     return final_schemas
 
-def add_pre_rule(log_path):
+def add_pre_rule(log_path, *, track=iter):
     cache_path = os.path.join(log_path, "cache")
     status_path = os.path.join(log_path, "status")
     
@@ -91,7 +91,7 @@ def add_pre_rule(log_path):
         
     add_id_candidates = {}
     
-    for instance_id, schema_info in initial_candidates.items():
+    for instance_id, schema_info in track(initial_candidates.items()):
         db_name = schema_info["db_name"]
         question = schema_info["question"]
         table_candidates = schema_info["table_candidates"]
@@ -189,7 +189,7 @@ def add_pre_rule(log_path):
     with open(f"{log_path}/unfilled_pre_rule.json", "w", encoding="utf-8") as f:
         json.dump(add_id_candidates, f, ensure_ascii=False, indent=4)
     
-    filled_pre_rule = fill_rule(add_id_candidates)
+    filled_pre_rule = fill_rule(add_id_candidates, track=track)
     
     with open(f"{log_path}/filled_pre_rule.json", "w", encoding="utf-8") as f:
         json.dump(filled_pre_rule, f, ensure_ascii=False, indent=4)

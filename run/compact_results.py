@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 import data_layer as data
+from stage_progress import track
 
 
 def finalize(output):
@@ -25,7 +26,7 @@ def finalize(output):
             "evidence": (output / "data/resources/documents").glob("*.txt"),
         }
         counts = {}
-        for name, files in sources.items():
+        for name, files in track("publish", sources.items(), "类"):
             target = output / (name + ".jsonl")
             temporary = target.with_suffix(".jsonl.tmp")
             counts[name] = 0

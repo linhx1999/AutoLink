@@ -149,12 +149,28 @@ class BirdSmokeTest(unittest.TestCase):
                 check=False,
             )
 
-        for _ in range(2):
+        for attempt in range(2):
             result = run()
             if result.returncode:
                 log = output / "run.log"
                 self.fail(result.stderr[-1500:] + (log.read_text()[-1800:] if log.exists() else ""))
             self.assertEqual(len(server.prompts), 3)
+            if attempt == 0:
+                expected = {
+                    "validate": 1, "hash_inputs": 2, "prepare": 1, "documents": 1,
+                    "embeddings": 3, "retrieve": 1, "add_ids": 2, "initial_schema": 1,
+                    "explore": 1, "merge": 2, "final_schema": 1, "generate": 1,
+                    "execute": 1, "revise": 1, "select": 1, "export": 1, "publish": 6,
+                }
+                for stage, total in expected.items():
+                    with self.subTest(stage=stage):
+                        self.assertRegex(result.stderr, rf"(?m)^{stage}: +100%.*\b{total}/{total}\b")
+                self.assertIn("完成=1", result.stderr)
+                self.assertNotIn("100%|", result.stdout)
+                self.assertNotIn("100%|", (output / "run.log").read_text())
+            else:
+                self.assertIn("Completed experiment", result.stdout)
+                self.assertNotIn("explore:", result.stderr)
         for prompt in server.prompts:
             self.assertIn("Preserve the original numerical precision", prompt)
             self.assertNotIn("ROUND(value, 4)", prompt)

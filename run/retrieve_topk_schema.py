@@ -236,7 +236,10 @@ def process_batch_with_device(batch_items, device_id, top_k, log_dir):
     cache_dir = os.path.join(log_dir, "cache")
     status_dir = os.path.join(log_dir, "status")
     
-    for instance_id, item in tqdm(batch_items.items(), desc=f"{backend} - 进程 {os.getpid()}"):
+    for instance_id, item in tqdm(
+        batch_items.items(), desc=f"{backend} - 进程 {os.getpid()}",
+        disable="AUTOLINK_PROGRESS_FD" in os.environ,
+    ):
         question = item["question"]
         db_name = item["db_name"]
 

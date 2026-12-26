@@ -7,7 +7,7 @@ import data_layer
 import telemetry
 import numpy as np
 import faiss
-from tqdm import tqdm
+from stage_progress import stage_bar
 import time
 from pathlib import Path
 
@@ -31,9 +31,18 @@ def embed_documents(input_file: str, embed_path: str, batch_size: int = 32):
     with open(input_file, "r", encoding="utf-8") as f:
         documents = json.load(f)
 
-    log = {}
+    # The encoder consumes the same zipped column triples as the original loop.
+    total = sum(
+        min(len(table[key]) for key in ("columns", "column_types", "sample_values"))
+        for tables in documents.values() for table in tables.values()
+    )
+    with stage_bar("embeddings", total, "列") as bar:
+        _embed_databases(documents, model, embed_path, batch_size, bar)
 
-    for db_name, tables in tqdm(documents.items()):
+
+def _embed_databases(documents, model, embed_path, batch_size, bar):
+    for db_name, tables in documents.items():
+        bar.set_postfix_str(db_name, refresh=False)
 
         db_dir = os.path.join(embed_path, db_name)
         os.makedirs(db_dir, exist_ok=True)
@@ -60,10 +69,8 @@ def embed_documents(input_file: str, embed_path: str, batch_size: int = 32):
                     "description": desc
                 })
 
-        log[db_name] = len(metadata_mapping)
-
         db_embeddings = []
-        for i in tqdm(range(0, len(all_descriptions), batch_size), desc=f"Embedding {db_name}", leave=False):
+        for i in range(0, len(all_descriptions), batch_size):
             batch_descriptions = all_descriptions[i:i + batch_size]
             # Original (26c7231):
             #             batch_embeddings = model.encode(batch_descriptions, convert_to_numpy=True)
@@ -71,6 +78,7 @@ def embed_documents(input_file: str, embed_path: str, batch_size: int = 32):
                                  batch_index=i // batch_size, embedding_role="document"):
                 batch_embeddings = model.encode(batch_descriptions, convert_to_numpy=True)
             db_embeddings.extend(batch_embeddings)
+            bar.update(len(batch_descriptions))
 
         assert len(db_embeddings) == len(metadata_mapping)
 

@@ -7,6 +7,7 @@ import shutil
 
 import data_layer as data
 import progress
+from stage_progress import advance, stage_bar
 
 
 def lines(path, *, journal=False):
@@ -140,8 +141,10 @@ def publish(output):
     export = data.verify_export(output, "bird")
     metrics = output / "metrics"
     summary = data.read_json(metrics / "summary.json")
-    write_lines(output / "output.jsonl", question_rows(output))
-    write_lines(output / "api_trace.jsonl", trace(output))
+    calls = summary["llm"]["attempts"] + summary["embedding"]["attempts"]
+    with stage_bar("publish", len(export["instance_ids"]) + calls, "条") as bar:
+        write_lines(output / "output.jsonl", advance(bar, question_rows(output)))
+        write_lines(output / "api_trace.jsonl", advance(bar, trace(output)))
     ids = [r["instance_id"] for r in lines(output / "output.jsonl")]
     if ids != export["instance_ids"]:
         raise ValueError("Question coverage/order changed during publication")

@@ -15,11 +15,10 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
+from functools import partial
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
-
-from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "run"))
@@ -30,6 +29,7 @@ import progress
 import bird_results
 from model_errors import ExperimentFailure, OutputTokenLimit
 from prompt_builder import prompt_hashes
+from stage_progress import advance, stage_bar, track
 
 LINK_STAGES = [
     "embeddings",
@@ -265,11 +265,10 @@ def parallel_results(items, operation, workers: int):
 
 
 def run_parallel(items, operation, workers: int, stage: str, unit: str) -> None:
-    # The parent passes a separate console descriptor while stdout/stderr go to the stage log.
-    fd = os.environ.get("AUTOLINK_PROGRESS_FD")
-    stream = os.fdopen(int(fd), "w", closefd=False) if fd else sys.stderr
     counts = {"完成": 0, "超限": 0, "跳过": 0}
-    with tqdm(total=len(items), desc=stage, unit=unit, file=stream, dynamic_ncols=True) as bar:
+    with stage_bar(stage, len(items), unit) as bar:
+        if not items:
+            return
         bar.set_postfix(counts, refresh=False)
         for outcome in parallel_results(items, operation, workers):
             if outcome == "output_limit":
@@ -292,6 +291,8 @@ def run_stage(stage: str, output: Path) -> None:
             if not question_error(output, iid)
         }
         if not questions:
+            with stage_bar(stage, 0, "题" if stage in ("explore", "select") else "候选"):
+                pass
             print("No pending non-terminal questions in", stage, flush=True)
             return
     log = str(output / "logs")
@@ -302,8 +303,11 @@ def run_stage(stage: str, output: Path) -> None:
     if stage == "documents":
         import generate_docs
 
-        for kind in ("sqlite", "bigquery", "snowflake"):
-            generate_docs.generate_documents(data.resource_path("databases/" + kind))
+        with stage_bar(stage, len(data.runtime()["databases"]), "库") as bar:
+            for kind in ("sqlite", "bigquery", "snowflake"):
+                generate_docs.generate_documents(
+                    data.resource_path("databases/" + kind), track=partial(advance, bar)
+                )
     elif stage == "embeddings":
         import embedding_docs
 
@@ -315,7 +319,7 @@ def run_stage(stage: str, output: Path) -> None:
         import retrieve_topk_schema
 
         candidates = {}
-        for iid, info in questions.items():
+        for iid, info in track(stage, questions.items()):
             saved = output / "retrieved" / (iid + ".json")
 
             def retrieve_one():
@@ -342,7 +346,8 @@ def run_stage(stage: str, output: Path) -> None:
     elif stage == "add_ids":
         import add_id
 
-        add_id.add_pre_rule(log)
+        with stage_bar(stage, 2 * len(questions), "步") as bar:
+            add_id.add_pre_rule(log, track=partial(advance, bar))
     elif stage in ("initial_schema", "final_schema"):
         import generate_schema
 
@@ -393,7 +398,8 @@ def run_stage(stage: str, output: Path) -> None:
     elif stage == "merge":
         import postprocess
 
-        postprocess.merge(log, is_preprocess=True)
+        with stage_bar(stage, 2 * len(questions), "步") as bar:
+            postprocess.merge(log, is_preprocess=True, track=partial(advance, bar))
     elif stage == "generate":
         import sql_generation as module
 
@@ -527,7 +533,8 @@ def run_stage(stage: str, output: Path) -> None:
         run_parallel(questions, select_one, workers, stage, "题")
     elif stage == "export":
         rows = []
-        for identity in data.read_json(output / "identity.json"):
+        identities = data.read_json(output / "identity.json")
+        for identity in track(stage, identities):
             p = Path(
                 log, "sql_selection/final", identity["instance_id"], "selected.sql"
             )
@@ -551,7 +558,7 @@ def run_stage(stage: str, output: Path) -> None:
         data.export_predictions(
             data.runtime()["dataset"],
             output,
-            data.read_json(output / "identity.json"),
+            identities,
             rows,
         )
     else:
@@ -644,7 +651,7 @@ def main() -> None:
         raise ValueError("Invalid limit")
     if args.limit:
         questions = questions[: args.limit]
-    report = layout.validate(questions)
+    report = layout.validate(questions, track=partial(track, "validate"))
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.stage == "validate":
         return
@@ -679,7 +686,7 @@ def main() -> None:
             "dataset": layout.dataset,
             "split": layout.split,
             "instances": [q.instance_id for q in questions],
-            "input_hashes": layout.source_hashes(questions),
+            "input_hashes": layout.source_hashes(questions, track=partial(track, "hash_inputs", unit="文件")),
             "settings": settings,
             "embedding": embedding.signature(),
             "model": os.environ.get("MODEL_NAME"),
@@ -716,7 +723,7 @@ def main() -> None:
                 with telemetry.scope(session_id=session.id, run_id=manifest["run_id"], output_dir=str(output)):
                     with telemetry.span(output, "stages", stage="prepare"):
                         with progress.working_files(output, "prepare", bird):
-                            runtime_path = layout.prepare(output, questions)
+                            runtime_path = layout.prepare(output, questions, track=partial(track, "prepare"))
                     env = os.environ.copy()
                     env["AUTOLINK_SESSION_ID"] = session.id
                     env["AUTOLINK_RUN_ID"] = manifest["run_id"]

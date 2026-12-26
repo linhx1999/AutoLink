@@ -1,7 +1,6 @@
 import os
 import json
 import data_layer
-from tqdm import tqdm
 import argparse
 import glob
 
@@ -15,7 +14,7 @@ def extract_description(description_text):
     # return ""
     return ""
 
-def merge(log_path, is_preprocess=False):
+def merge(log_path, is_preprocess=False, *, track=iter):
     if is_preprocess:
         with open(f"{log_path}/unfilled_pre_rule.json", "r", encoding="utf-8") as f:
             initial_candidates = json.load(f)
@@ -23,7 +22,7 @@ def merge(log_path, is_preprocess=False):
         with open(f"{log_path}/initial_candidates.json", "r", encoding="utf-8") as f:
             initial_candidates = json.load(f)
 
-    for instance_id, schema_info in initial_candidates.items():
+    for instance_id, schema_info in track(initial_candidates.items()):
         if os.path.exists(f"{log_path}/candidates/{instance_id}.json"):
             with open(f"{log_path}/candidates/{instance_id}.json", "r", encoding="utf-8") as f:
                 step2_candidates = json.load(f)
@@ -43,7 +42,7 @@ def merge(log_path, is_preprocess=False):
 
     final_schemas =  {}
 
-    for instance_id, schema_info in initial_candidates.items():
+    for instance_id, schema_info in track(initial_candidates.items()):
         final_schemas[instance_id] = {}
 
         db_name = schema_info["db_name"]

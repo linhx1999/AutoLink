@@ -271,11 +271,11 @@ class DatasetLayout:
                 )
             return tables
 
-    def validate(self, questions: list[Question] | None = None) -> dict:
+    def validate(self, questions: list[Question] | None = None, *, track=iter) -> dict:
         questions = questions if questions is not None else self.load_questions()
         seen = {}
         table_count = 0
-        for q in questions:
+        for q in track(questions):
             path = self.database_path(q)
             if q.db_id in seen and seen[q.db_id] != path:
                 raise ValueError("Conflicting database mapping")
@@ -297,7 +297,7 @@ class DatasetLayout:
             "dialect": "sqlite",
         }
 
-    def source_hashes(self, questions: list[Question]) -> dict[str, str]:
+    def source_hashes(self, questions: list[Question], *, track=iter) -> dict[str, str]:
         paths = {self.input_file}
         if self.dataset == "spider2-lite-sqlite":
             mapping = self.database_root / "local-map.jsonl"
@@ -329,16 +329,16 @@ class DatasetLayout:
                     "*.json" if self.dataset == "spider2-lite-sqlite" else "*.csv"
                 )
             )
-        return {str(p): file_hash(p) for p in sorted(paths)}
+        return {str(p): file_hash(p) for p in track(sorted(paths))}
 
-    def prepare(self, output: Path, questions: list[Question]) -> Path:
+    def prepare(self, output: Path, questions: list[Question], *, track=iter) -> Path:
         """Materialize model-independent resources, never copy executable code."""
         output = output.resolve()
         resources = output / "data/resources"
         online = {}
         identities = []
         databases = {}
-        for i, q in enumerate(questions):
+        for i, q in enumerate(track(questions)):
             evidence = resources / "documents" / f"{i:06d}.txt"
             evidence.parent.mkdir(parents=True, exist_ok=True)
             evidence.write_text(q.evidence)

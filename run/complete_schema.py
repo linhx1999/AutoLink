@@ -204,7 +204,10 @@ def process_instance_batch(batch_instances, log_path):
     candidates_path = os.path.join(log_path, "candidates")
     error_path = os.path.join(log_path, "error")
 
-    for instance_id, info in tqdm(batch_instances.items(), leave=False, desc=f"Thread {os.getpid()}"):
+    for instance_id, info in tqdm(
+        batch_instances.items(), leave=False, desc=f"Thread {os.getpid()}",
+        disable="AUTOLINK_PROGRESS_FD" in os.environ,
+    ):
         
         restore_instance_state(instance_id, log_path)
         
